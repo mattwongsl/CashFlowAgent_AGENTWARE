@@ -13,6 +13,7 @@ app/db.py.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from typing import Any
@@ -79,6 +80,9 @@ def load(data: dict[str, Any], emails: list[dict[str, Any]], reset: bool) -> Non
                         f"(select count(*) > 0 from {table}))")
         cur.execute("""update customers c set avg_days_late = s.avg_days_late, std_days_late = s.std_days_late
                        from customer_payment_stats s where s.customer_id = c.id""")
+        cur.execute("""insert into seed_meta(key, value) values ('seed', %s)
+                       on conflict (key) do update set value = excluded.value, updated_at = now()""",
+                    (json.dumps({"mode": S.MODE, "today": S.TODAY.isoformat(), "seed": S.SEED}),))
         cur.execute("notify pgrst, 'reload schema'")
 
 
@@ -86,25 +90,33 @@ def summary(data: dict[str, Any], emails: list[dict[str, Any]]) -> None:
     m = data["meta"]
     g = m["gap"]
     open_inv = [i for i in data["invoices"] if i["status"] not in ("paid", "draft")]
-    print(f"\nNorthbound Box & Print — seeded for TODAY = {S.TODAY} (SEED = {S.SEED})")
+    print(f"\nNorthbound Box & Print — seeded for TODAY = {S.TODAY} (SEED = {S.SEED}, mode = {S.MODE})")
     print(f"  today's balance      ${m['today_balance']:,.2f}   (opening 12 months ago ${m['opening_balance']:,.0f}, "
           f"history low ${m['history_low']['balance']:,.0f} on {m['history_low']['date']})")
+    print(f"  operating margin     {m['operating_margin']:.1%} of sales before dividends; owner dividends "
+          f"${sum(a for _, a in m['owner_draws']):,.0f} in {len(m['owner_draws'])} draw(s)")
     print(f"  open invoices        {len(open_inv)}  (+{sum(1 for i in data['invoices'] if i['status'] == 'draft')} "
           f"draft invoices in the order book)")
-    lo, hi = S.OPEN_INVOICE_RANGE
-    if not lo <= len(open_inv) <= hi:
-        print(f"  WARNING: {len(open_inv)} open invoices is outside the intended {lo}–{hi}")
-    print(f"  gap anchor           {m['gap_anchor']}   knobs {m['knobs']}")
-    print(f"  cash gap             first negative week {g['first_negative_week']}, worst week {g['worst_week']} "
-          f"at ${g['worst_balance']:,.0f}")
-    print(f"  after free fixes     worst ${g['fixed_worst_balance']:,.0f} (week {g['fixed_worst_week']}), "
-          f"improvement ${g['free_fix_improvement']:,.0f}")
-    print(f"  recovery             week {g['recovery_week']}; weeks 10–13 min ${g['surplus_min']:,.0f}, "
-          f"week 13 ${g['end_balance']:,.0f}")
+    if S.MODE == "story":
+        lo, hi = S.OPEN_INVOICE_RANGE
+        if not lo <= len(open_inv) <= hi:
+            print(f"  WARNING: {len(open_inv)} open invoices is outside the intended {lo}–{hi}")
+        print(f"  gap anchor           {m['gap_anchor']}   knobs {m['knobs']}")
+        print(f"  cash gap             first negative week {g['first_negative_week']}, worst week {g['worst_week']} "
+              f"at ${g['worst_balance']:,.0f}")
+        print(f"  after free fixes     worst ${g['fixed_worst_balance']:,.0f} (week {g['fixed_worst_week']}), "
+              f"improvement ${g['free_fix_improvement']:,.0f}")
+        print(f"  recovery             week {g['recovery_week']}; weeks 10–13 min ${g['surplus_min']:,.0f}, "
+              f"week 13 ${g['end_balance']:,.0f}")
+    else:
+        print(f"  projection (bills only) lowest week-end ${g['lowest_week_end']:,.0f}, week 13 ${g['end_balance']:,.0f}"
+              f"  -> run `python scripts/verify_seed.py` for the Monte Carlo health check")
     cats = Counter(e["gt_category"] for e in emails)
     print(f"  emails               {len(emails)}: " + ", ".join(f"{k} {v}" for k, v in cats.most_common()))
-    print(f"  held back            {sum(1 for e in emails if e['held_back'])} story emails (release with "
-          f"python scripts/drip_email.py)")
+    print(f"  held back            {sum(1 for e in emails if e['held_back'])} story emails"
+          + (" (release with python scripts/drip_email.py)" if S.MODE == "story" else ""))
+    if S.MODE != "story":
+        print("  next                 python -m scripts.inject_incidents --scenario demo   (or --random 3 --seed 7)")
 
 
 def main() -> None:

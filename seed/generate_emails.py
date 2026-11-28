@@ -440,7 +440,7 @@ def dispute_emails(box: Inbox, w: World, rng: random.Random, used: set[int], n_t
              and box.start <= i["issued_date"] + timedelta(days=4) and i["paid_date"] >= i["issued_date"] + timedelta(days=10)]
     rng.shuffle(cands)
     for inv in cands:
-        if made >= n_target - 1:          # Kindred story dispute is the remaining one
+        if made >= n_target - (1 if S.MODE == "story" else 0):   # story: Kindred dispute is the last one
             break
         kind = kinds[made % len(kinds)]
         main = T.main_line(inv)
@@ -493,7 +493,8 @@ def supplier_invoice_emails(box: Inbox, w: World, rng: random.Random) -> None:
 def filler_customer(box: Inbox, w: World, rng: random.Random, d: date) -> None:
     weights = {"hopfield": 3, "grandriver": 2, "littleoak": 2, "pawsome": 2, "lakeshore": 2, "mapleleaf": 1,
                "kindred": 3, "freshmart": 2, "valley": 1, "ocd": 2, "riverside": 1, "huron": 2, "northernharvest": 1}
-    cfgs = list(w.cfg_by_id.values())
+    with_invoices = {id(i["c"]) for i in w.invoices}
+    cfgs = [x for x in w.cfg_by_id.values() if id(x) in with_invoices]   # healthy mode: Northern Harvest has none
     c = rng.choices(cfgs, weights=[weights[x["key"]] for x in cfgs])[0]
     recent = [i for i in w.invoices if i["c"] is c and i["issued_date"] <= d and i["status"] != "draft"]
     inv = recent[-1] if recent else next(i for i in w.invoices if i["c"] is c)
@@ -609,7 +610,8 @@ def generate_emails(data: dict[str, Any]) -> list[Row]:
     w = World(data)
     box = Inbox(rng)
     used: set[int] = set()
-    story_emails(box, w, rng, used)
+    if S.MODE == "story":
+        story_emails(box, w, rng, used)
     story_used = set(used)
     n_story_promises = sum(1 for e in box.items if e["gt_category"] == "payment_promise")
     promise_emails(box, w, rng, set(story_used), S.TARGET_PROMISES - n_story_promises)
@@ -628,6 +630,8 @@ def _check(rows: list[Row], data: dict[str, Any]) -> None:
     bad = [r["message_id"] for r in rows if r["gt_invoice_id"] and r["gt_invoice_id"] not in ids]
     if bad:
         raise RuntimeError(f"Emails reference unknown invoices: {bad[:5]}")
+    if S.MODE != "story":
+        return
     stories = {r["gt_story"] for r in rows if r["gt_story"]}
     missing = {"1", "1a", "2", "3", "4", "5", "6", "7"} - stories
     if missing:

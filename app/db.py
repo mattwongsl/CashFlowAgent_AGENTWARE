@@ -594,6 +594,21 @@ def get_emails_for_scoring() -> list[Row]:
     return _all(client().table("emails").select("*").order("received_at").order("id"))
 
 
+def get_seed_meta() -> Row:
+    """How the database was seeded: {"mode": "healthy"|"story", "today": ..., "seed": 42} ({} if unknown)."""
+    rows = client().table("seed_meta").select("value").eq("key", "seed").limit(1).execute().data
+    return (rows[0]["value"] or {}) if rows else {}
+
+
+def get_incident_ground_truth(as_of: date | str | None = None) -> list[Row]:
+    """GROUND TRUTH of injected incidents (scoring / demo oracle only). NEVER call from agent code:
+    the agent must discover incidents from the emails, bills and orders they create."""
+    q = client().table("incidents").select("*").order("id")
+    if as_of is not None:
+        q = q.lte("as_of", _iso(as_of))
+    return _all(q)
+
+
 def get_customer_payment_stats() -> list[Row]:
     return [_num(r, "avg_days_late", "std_days_late") for r in
             _all(client().table("customer_payment_stats").select("*").order("customer_id"))]

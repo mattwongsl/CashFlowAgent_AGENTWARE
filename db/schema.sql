@@ -320,6 +320,33 @@ create table if not exists event_log (
 );
 create index if not exists event_log_ts_idx on event_log (ts);
 
+-- ---------------------------------------------------------------- seed + incidents (admin / scoring only)
+
+-- What the database was seeded with: {"mode": "healthy"|"story", "today": ..., "seed": 42}.
+create table if not exists seed_meta (
+  key text primary key,
+  value jsonb,
+  updated_at timestamptz default now()
+);
+
+-- GROUND TRUTH of injected problems (scripts/inject_incidents.py). The agent must NEVER read this:
+-- it has to notice incidents from the emails, bills and orders they create. Used for scoring,
+-- for clean-up (`affected` lists every row an incident created) and for the demo's oracle mode.
+create table if not exists incidents (
+  id text primary key,               -- e.g. 'inc-07-breakdown'
+  kind text not null,                -- late_payment | dispute | customer_bust | price_hike | breakdown | rush_order | tax_surprise | lost_customer
+  title text,
+  as_of date,                        -- the business day it arrived
+  injected_at timestamptz default now(),
+  mode text,                         -- scripted | random
+  seed int,
+  severity text,                     -- solvable | hard (expected)
+  params jsonb,                      -- sizes, dates, customer/supplier chosen
+  affected jsonb,                    -- {"bill_ids":[], "invoice_ids":[], "purchase_order_ids":[], "email_message_ids":[]}
+  expected_signals jsonb,            -- what a perfect email reader would extract (oracle / scoring)
+  notes text
+);
+
 -- ---------------------------------------------------------------- views
 
 -- Per-customer lateness from FULLY PAID invoices (status = 'paid').
@@ -353,7 +380,7 @@ begin
   foreach t in array array['customers','products','purchase_orders','invoices','invoice_lines',
                            'suppliers','bills','bank_transactions','bank_balance','credit_facilities',
                            'emails','sync_state','processed_emails','payment_signals','forecast_runs',
-                           'actions','event_log']
+                           'actions','event_log','seed_meta','incidents']
   loop
     execute format('alter table %I enable row level security', t);
   end loop;
