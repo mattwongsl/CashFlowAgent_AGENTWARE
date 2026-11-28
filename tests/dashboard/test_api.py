@@ -1,0 +1,32 @@
+import os
+import unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from dashboard_api.main import app
+
+class DashboardApiTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'DASHBOARD_API_TOKEN':'secret'})
+        self.env.start(); self.client = TestClient(app); self.headers={'Authorization':'Bearer secret'}
+    def tearDown(self): self.env.stop()
+    def test_authentication_and_invalid_date(self):
+        self.assertEqual(self.client.get('/api/dashboard').status_code,401)
+        self.assertEqual(self.client.get('/api/dashboard?as_of=bad',headers=self.headers).status_code,422)
+    @patch('dashboard_api.main.repo.snapshot')
+    def test_dashboard_and_invoice_pagination(self, snapshot):
+        snapshot.return_value={'as_of':'2026-01-01','balance':None,'receivables':30,'payables':0,'invoices':[{'invoice_number':'NB-1'},{'invoice_number':'NB-2'}],'bills':[],'transactions':[],'signals':[]}
+        self.assertEqual(self.client.get('/api/dashboard?as_of=2026-01-01',headers=self.headers).json()['receivables'],30)
+        r=self.client.get('/api/invoices?as_of=2026-01-01&q=NB-2&limit=1',headers=self.headers)
+        self.assertEqual(r.json()['items'][0]['invoice_number'],'NB-2')
+        self.assertEqual(r.json()['total'],1)
+    @patch('dashboard_api.main.repo.forecasts',return_value=[])
+    def test_empty_forecast(self, forecast):
+        self.assertEqual(self.client.get('/api/forecast?as_of=2026-01-01',headers=self.headers).json()['items'],[])
+    def test_send_disabled(self):
+        self.assertEqual(self.client.post('/api/email-drafts/1/send',headers=self.headers).status_code,404)
+    @patch('dashboard_api.main.repo.snapshot',side_effect=RuntimeError('secret database error'))
+    def test_errors_do_not_leak(self, snapshot):
+        r=self.client.get('/api/dashboard?as_of=2026-01-01',headers=self.headers)
+        self.assertEqual(r.status_code,503); self.assertNotIn('secret',r.text)
+
+if __name__=='__main__': unittest.main()

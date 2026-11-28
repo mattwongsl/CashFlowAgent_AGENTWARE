@@ -1,0 +1,58 @@
+# Email extraction setup
+
+The Gemini adapter proposes signals; deterministic code checks evidence and
+accounting records. The model never gets database access. Emails are sent to
+Google's API when the processing command is run. Usage may incur API charges.
+
+1. Install dependencies in your virtual environment: `pip install -r requirements.txt`.
+2. Add `GEMINI_API_KEY` and optionally `GEMINI_MODEL` to `.env`. Keep them private.
+3. Apply the additive schema migration to **your own** development project with
+   `python -m db.apply_schema`. Do not reset or reseed to apply it.
+4. Run `python -m unittest discover -s tests -v`.
+5. Run `python -m scripts.process_emails --limit 5` for a small initial batch.
+   This command writes processing outcomes, calls Gemini for filter candidates,
+   and may incur costs. Use the existing filter preview first if desired.
+
+`processed_emails` contains the status, attempts, and raw structured proposal
+for review. Only validated signals are written to `payment_signals`. The
+`review_required` status requires human handling; it is terminal until manually
+reopened. Failures are retried on a later command invocation up to three claims.
+Workers use ten-minute leases. Avoid running the older filter script with
+`--save-exclusions` while extraction workers are running.
+
+Batch output includes `error_categories` counts when failures occur. The latest
+sanitized category is also stored in `processed_emails.error_code`. Examples
+include `gemini_timeout`, `gemini_rate_limited`, `gemini_not_found`,
+`gemini_invalid_response`, `accounting_lookup_error`, and `database_save_error`.
+Error messages and email content are not copied into error codes. Existing
+generic `processing_error` records cannot be diagnosed retroactively. A retry
+clears the old category when claimed. `failure_recording_errors` means saving
+the failure itself failed; the lease must expire before another attempt.
+
+This initial validator deliberately sends uncertain cases to review. It accepts
+explicit ISO dates and simple expressions such as today, tomorrow, and in 3 days,
+resolved from the received timestamp in Toronto. Ambiguous relative dates and
+unknown customer addresses require review. Delay and extension signals with a
+supported date may be saved; payment claims with unsupported amount fields
+require review. A sender-address match does not authenticate the sender.
+No email marks an invoice paid. Promises do not guarantee payment. Forecast
+notification, review UI, and automatic forecast reruns are not implemented.
+
+`tests/schema_smoke.sql` is intended only for a disposable local PostgreSQL
+database; it runs inside a transaction and rolls back its test data.
+
+## Local Mailpit
+
+Start `mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025` and open
+http://localhost:8025. Start `python -m scripts.watch_mailpit` in another
+terminal; it polls and processes Mailpit messages while running, without
+processing the seeded backlog. Gemini usage may incur charges.
+
+For a test message, use `python -m scripts.simulate_incoming_email --as-of
+YYYY-MM-DD --invoice NB-12345 --scenario promise`, substituting the current
+bank snapshot date and an open invoice number. `delay` and `dispute` are also
+available. This generator does not reconstruct historical accounting state.
+Mailpit import uses actual receipt time, not simulated message time. Outbound
+reminder delivery and forecast notification are not implemented. The importer
+uses Mailpit message IDs for deduplication and sender/recipient addresses for
+direction; this heuristic does not authenticate senders.

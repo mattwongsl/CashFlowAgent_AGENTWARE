@@ -1,0 +1,10 @@
+supabase>=2.4
+python-dotenv>=1.0
+faker>=24.0
+psycopg[binary]>=3.1
+numpy>=1.26
+google-genai>=1.0
+pydantic>=2.0
+matplotlib>=3.8
+fastapi>=0.115
+uvicorn>=0.30
