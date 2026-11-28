@@ -189,7 +189,8 @@ about 1.5 s, with customer-specific lateness, no future leakage, a walk-forward 
 evaluation on common random numbers.
 
 ```bash
-python -m forecast.cli run --as-of 2026-11-26 --charts   # P(shortfall), weekly bands, drivers, spare cash
+python -m forecast.cli run --as-of 2026-11-26 --charts   # daily risk, cash gaps + causes, weekly summary
+python -m forecast.cli daily --as-of 2026-11-26         # all 91 days
 python -m forecast.cli fixes --as-of 2026-11-26          # ranked fixes + recommended plan
 python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27
 ```
