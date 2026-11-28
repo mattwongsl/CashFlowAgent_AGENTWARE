@@ -260,6 +260,11 @@ class CustomChange(Lever):
         return f"{self.description} ({sign}${abs(self.amount):,.0f} on {self.when})"
 
 
+def borrows(lever: Lever) -> bool:
+    """True for levers that take on debt (overdraft, invoice finance)."""
+    return isinstance(lever, (Overdraft, InvoiceFinance))
+
+
 def apply_all(inputs: ForecastInputs, levers: list[Lever]) -> ForecastInputs:
     out = inputs
     for lever in levers:

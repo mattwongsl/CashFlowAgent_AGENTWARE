@@ -249,9 +249,10 @@ def rank_fixes(as_of: date | str | None = None, *, n: int | None = None, seed: i
     """Evaluate fixes aimed at each gap, combinations, and a greedy plan, all on identical futures.
 
     Rows: "Do nothing" (baseline), each single fix, "All free fixes", "All free fixes + <paid option>"
-    for every paid option, and the greedy plan (free fixes, then the paid option with the lowest cost
-    per point of risk removed until P(shortfall) <= target, then an overdraft sized to close the rest,
-    flagged if above the bank's limit). Every row reports before/after for each baseline gap.
+    for every paid option, and the greedy plan (free fixes, then the paid option, including the bank's
+    existing overdraft, with the lowest cost per point of risk removed until P(shortfall) <= target;
+    if still above, the plan's overdraft limit is raised to close the rest, flagged if above the
+    bank's limit). Every row reports before/after for each baseline gap.
     Sorted by remaining 91-day risk (nearest point), then cost, then average shortfall ($), then days
     below the line; `rank` is set from 1. Find the plan with `is_plan`, the baseline with `is_baseline`.
     """
@@ -276,7 +277,7 @@ def rank_fixes(as_of: date | str | None = None, *, n: int | None = None, seed: i
     steps = [{"step": "all free fixes", "levers": len(free)}]
     current_inp = C.apply_all(inp, plan)
     current = simulate(current_inp, n, seed)
-    pool = [lv for lv in paid if not isinstance(lv, C.Overdraft)]
+    pool = list(paid)                       # incl. the bank's existing overdraft: often the cheapest option
     while current.shortfall.mean() > target and pool:
         trials = [(lv, _evaluate(current_inp, current, [lv], n, seed, windows=gaps)) for lv in pool]
         trials = [(lv, e) for lv, e in trials if e.risk_removed > 0.001 or e.gap_reduction > 1.0]
@@ -294,11 +295,14 @@ def rank_fixes(as_of: date | str | None = None, *, n: int | None = None, seed: i
         steps.append({"step": lv.label(inp), "p_shortfall_after": round(float(current.shortfall.mean()), 4),
                       "cost": e.expected_cost})
     if current.shortfall.mean() > target:
-        size = _size_overdraft(current, target)
-        if size > 0:
-            od = C.Overdraft(limit=float(np.ceil(size / 1000) * 1000))
+        extra = _size_overdraft(current, target)
+        if extra > 0:
+            # one overdraft in the plan: raise the existing one's limit instead of stacking a second
+            have = [lv for lv in plan if isinstance(lv, C.Overdraft)]
+            base_limit = sum(lv._params(inp)[0] for lv in have)
+            plan = [lv for lv in plan if not isinstance(lv, C.Overdraft)]
+            od = C.Overdraft(limit=float(np.ceil((base_limit + extra) / 1000) * 1000))
             plan.append(od)
-            current_inp = od.apply(current_inp)
             steps.append({"step": od.label(inp), "p_shortfall_after": target})
     plan_eval = ev(inp, base, plan, label="Recommended plan", kind="plan", is_plan=True)
     plan_eval.steps = steps

@@ -12,6 +12,8 @@ Signals not (yet) accepted by the email pipeline can be added for demos with --s
     --signal remittance:NB-24216:2026-11-26@2026-11-25
     --signal dispute:NB-24218:934.28@2026-11-16          (disputed amount)
     --signal terms:13:75@2026-11-20                      (customer_id:terms_days)
+    --signal insolvency:5@2026-11-28   --signal lost:1@2026-11-28          (customer_id)
+    --signal price:raw_materials:0.12:2026-12-01@2026-11-28              (category:pct:effective date)
 Each one only counts from its created date on, so `replay` shows it arriving.
 """
 from __future__ import annotations
@@ -34,6 +36,13 @@ def parse_signal(text: str) -> dict:
     sig = {"type": kind, "created_at": created or None, "source": "cli"}
     if kind == "terms":
         sig.update(customer_id=int(parts[1]), terms_days=int(parts[2]))
+    elif kind in ("insolvency", "lost", "customer_lost"):
+        sig.update(type="insolvency" if kind == "insolvency" else "customer_lost", customer_id=int(parts[1]))
+        if len(parts) > 2 and parts[2]:
+            sig["effective_date"] = parts[2]
+    elif kind in ("price", "price_change"):
+        sig.update(type="price_change", category=parts[1], pct=float(parts[2]),
+                   effective_date=parts[3] if len(parts) > 3 and parts[3] else None)
     else:
         sig["invoice_number"] = parts[1].upper()
         if len(parts) > 2 and parts[2]:
@@ -44,6 +53,18 @@ def parse_signal(text: str) -> dict:
         if len(parts) > 3 and parts[3]:
             sig["amount"] = float(parts[3])
     return sig
+
+
+def oracle_signals(as_of) -> list[dict]:
+    """Expected signals of injected incidents, dated the day each arrived (ground truth: demo/test only)."""
+    from app import db
+    out = []
+    for inc in db.get_incident_ground_truth(as_of):
+        for s in inc.get("expected_signals") or []:
+            out.append({**s, "created_at": inc["as_of"], "source": f"oracle:{inc['id']}"})
+    if out:
+        print(f"[oracle] {len(out)} signal(s) from {len({s['source'] for s in out})} injected incident(s) — ground truth, demo only")
+    return out
 
 
 def money(x) -> str:
@@ -156,6 +177,9 @@ def main(argv=None) -> None:
         p.add_argument("--n", type=int, default=None)
         p.add_argument("--seed", type=int, default=42)
         p.add_argument("--signal", action="append", default=[], help="extra signal (see top)")
+        p.add_argument("--oracle", action="store_true",
+                       help="DEMO/TEST ONLY: add the signals a perfect email reader would extract from injected "
+                            "incidents (reads ground truth; the agent never does this)")
         p.add_argument("--no-purchases", action="store_true",
                        help="don't estimate future material purchases (bills already received only; optimistic)")
 
@@ -184,6 +208,8 @@ def main(argv=None) -> None:
     p.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
     a = ap.parse_args(argv)
     signals = [parse_signal(s) for s in a.signal]
+    if getattr(a, "oracle", False):
+        signals += oracle_signals(getattr(a, "as_of", None) or getattr(a, "end", None))
     cfg = DEFAULT.replace(estimate_purchases=not a.no_purchases)
 
     if a.cmd == "run":

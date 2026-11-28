@@ -72,6 +72,9 @@ class ForecastConfig:
     dispute_mode: str = "remove"         # "remove" | "delay": disputed part never arrives in horizon
     disputed_status_extra_delay: int = 15  # status 'disputed' with no amount signal: whole invoice later
     signal_conflict_rule: str = "most_recent_wins"
+    # Customer/supplier-level signals (incident-style news):
+    insolvency_nonpay: float = 0.85      # "entering administration": chance an open invoice never arrives in 91 days
+    lost_customer_keeps_order_book: bool = True  # "switching suppliers": confirmed orders still ship
 
     # ------------------------------------------------------------------ cash flows (cashflows.py)
     # Bill amount behaviour by category (finding #2):
