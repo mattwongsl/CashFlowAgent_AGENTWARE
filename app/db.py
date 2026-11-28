@@ -459,10 +459,12 @@ def get_signals_for_invoice(invoice_id: int) -> list[Row]:
 
 
 def save_forecast_run(trigger: str, n_simulations: int, shortfall_probability: float, worst_week: int | None,
-                      weekly_summary: list[Row]) -> int:
-    """Store a forecast run; returns its id."""
+                      weekly_summary: list[Row], details: Row | None = None) -> int:
+    """Store a forecast run; returns its id. `details` (optional, jsonb): daily rows, gaps, headline."""
     row = {"trigger": trigger, "n_simulations": n_simulations, "shortfall_probability": shortfall_probability,
            "worst_week": worst_week, "weekly_summary": weekly_summary}
+    if details is not None:
+        row["details"] = details
     return client().table("forecast_runs").insert(row).execute().data[0]["id"]
 
 

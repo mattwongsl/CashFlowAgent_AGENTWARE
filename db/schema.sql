@@ -294,6 +294,8 @@ create table if not exists forecast_runs (
   weekly_summary jsonb       -- [{week, p10, p50, p90, p_negative}, ...]
 );
 create index if not exists forecast_runs_run_at_idx on forecast_runs (run_at);
+-- Daily risk + cash gaps of a run (forecast engine mc-1.1). Additive.
+alter table forecast_runs add column if not exists details jsonb;
 
 create table if not exists actions (
   id serial primary key,

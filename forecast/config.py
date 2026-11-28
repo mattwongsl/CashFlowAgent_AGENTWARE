@@ -13,7 +13,8 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field, replace
 
-MODEL_VERSION = "mc-1.0"
+MODEL_VERSION = "mc-1.1"
+RISK_THRESHOLD = 0.10          # default daily/91-day risk threshold (see ForecastConfig.risk_threshold)
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,12 @@ class ForecastConfig:
     horizon_weeks: int = 13
     shortfall_target: float = 0.05       # risk the owner accepts ("plan until P(shortfall) <= 5%")
     risk_week_threshold: float = 0.10    # "first risky week" = first week with P(negative) above this
+    # Daily risk (gaps.py). A day is "risky" when P(balance below the line) > risk_threshold, where the
+    # line is 0, or -limit once an overdraft is in place. needs_action = P(shortfall in 91 days) > it.
+    risk_threshold: float = RISK_THRESHOLD
+    gap_merge_days: int = 2              # risky stretches separated by <= 2 safe days form one gap
+    gap_cause_lookback_days: int = 7     # bills landing up to a week before a gap count as its causes
+    gap_max_causes: int = 8
 
     # ------------------------------------------------------------------ lateness model (lateness.py)
     lateness_min: int = -60              # support of the days-late distribution (days vs due date)
