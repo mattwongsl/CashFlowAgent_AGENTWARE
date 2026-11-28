@@ -13,6 +13,20 @@ load_dotenv()
 HAVE_DB = bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_KEY") and os.getenv("SUPABASE_DB_URL"))
 
 
+def seed_mode() -> str:
+    """'healthy' | 'story' | '' (no database)."""
+    if not HAVE_DB:
+        return ""
+    try:
+        from app import db
+        return db.get_seed_meta().get("mode", "story")
+    except Exception:
+        return ""
+
+
+STORY_ONLY = unittest.skipUnless(seed_mode() == "story", "needs a story-mode seed (SEED_MODE=story)")
+
+
 @unittest.skipUnless(HAVE_DB, "needs a seeded Supabase database")
 class SnapshotUpcomingBillsTests(unittest.TestCase):
     @classmethod
@@ -49,6 +63,7 @@ class SnapshotUpcomingBillsTests(unittest.TestCase):
         short = self.db.get_snapshot(self.as_of, horizon_weeks=4)["upcoming_bills"]
         self.assertLess(len(short), len(self.snap["upcoming_bills"]))
 
+    @STORY_ONLY
     def test_snapshot_projection_matches_seeded_story(self):
         from seed.projection import evaluate_gap, project
         late = {cid: st["avg_days_late"] for cid, st in self.snap["customer_stats"].items()}

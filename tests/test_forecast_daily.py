@@ -153,3 +153,33 @@ class GapFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EntitySignalTests(unittest.TestCase):
+    """Customer/supplier-level news from incidents: insolvency, lost customer, price change."""
+
+    def sim(self, signals, cfg=DEFAULT):
+        from forecast.engine import simulate
+        inp = build_inputs(AS_OF, snapshot=make_snapshot(), signals=signals, config=cfg)
+        return inp, simulate(inp, 3000, 3)
+
+    def test_insolvency_raises_risk_and_drops_orders(self):
+        _, base = self.sim([])
+        inp, bust = self.sim([{"type": "insolvency", "customer_id": 3, "created_at": d(0)}])
+        self.assertGreater(bust.shortfall.mean(), base.shortfall.mean())
+        self.assertTrue(all(i.nonpay_prob >= 0.85 for i in inp.invoices if i.customer_id == 3 and i.kind == "open"))
+
+    def test_lost_customer_stops_new_orders_but_keeps_confirmed_ones(self):
+        inp0, base = self.sim([])
+        inp, lost = self.sim([{"type": "customer_lost", "customer_id": 1, "created_at": d(0)}])
+        self.assertIn(1, {m.customer_id for m in inp0.sales})
+        self.assertNotIn(1, {m.customer_id for m in inp.sales})
+        self.assertEqual(inp.invoice(201).amount, 15000.0)                    # confirmed order still ships
+        self.assertLess(lost.inflow_mean.sum(), base.inflow_mean.sum())
+
+    def test_price_change_increases_estimated_purchases(self):
+        _, base = self.sim([])
+        inp, hike = self.sim([{"type": "price_change", "category": "raw_materials", "pct": 0.5,
+                               "effective_date": d(1), "created_at": d(0)}])
+        self.assertGreater(inp.purchase_ratio, 0)
+        self.assertGreater(hike.outflow_mean.sum(), base.outflow_mean.sum())

@@ -14,6 +14,20 @@ load_dotenv()
 HAVE_DB = bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_KEY") and os.getenv("SUPABASE_DB_URL"))
 
 
+def seed_mode() -> str:
+    """'healthy' | 'story' | '' (no database)."""
+    if not HAVE_DB:
+        return ""
+    try:
+        from app import db
+        return db.get_seed_meta().get("mode", "story")
+    except Exception:
+        return ""
+
+
+STORY_ONLY = unittest.skipUnless(seed_mode() == "story", "needs a story-mode seed (SEED_MODE=story)")
+
+
 @unittest.skipUnless(HAVE_DB, "needs a seeded Supabase database")
 class ForecastOnSeedTests(unittest.TestCase):
     @classmethod
@@ -58,6 +72,7 @@ class ForecastOnSeedTests(unittest.TestCase):
         simulate(inp, 5000, 42)
         self.assertLess(time.perf_counter() - t, 2.0)
 
+    @STORY_ONLY
     def test_story_check(self):
         from forecast import api
         default = api.run_forecast(inputs=self.inputs(), n=3000, seed=42)
@@ -78,6 +93,7 @@ class ForecastOnSeedTests(unittest.TestCase):
         self.assertGreater(all_free.gap_reduction, 0)                 # free fixes shrink the gap ...
         self.assertGreater(all_free.p_shortfall_after, 0.05)          # ... but don't close it
 
+    @STORY_ONLY
     def test_daily_gaps_seed_story_without_purchases(self):
         from forecast import api, changes as C
         known = self.inputs(estimate_purchases=False)
@@ -96,6 +112,7 @@ class ForecastOnSeedTests(unittest.TestCase):
         self.assertGreater(g["shortfall_removed"], 0)                                 # free fixes shrink it ...
         self.assertGreater(g["after"]["p_negative"], known.config.risk_threshold)     # ... but don't close it
 
+    @STORY_ONLY
     def test_daily_gaps_with_purchases_report(self):
         from forecast import api
         r = api.run_forecast(inputs=self.inputs(), n=3000, seed=42)
