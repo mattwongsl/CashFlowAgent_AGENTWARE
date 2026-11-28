@@ -29,6 +29,22 @@ The only real mailbox is **northboundbox@gmail.com** (the accounts inbox the age
 Gmail plus-aliases of it (`northboundbox+linda@gmail.com`, `+daniel`, `+marta`, `+raj`, `+shipping`), so
 all mail lands in one inbox. All customers, suppliers, people, domains and numbers are invented.
 
+## Healthy baseline + incidents (default)
+
+The seed builds a **healthy, profitable** Northbound: about $160k in the bank, about a 12% margin,
+and the forecast says *monitor*. Problems are injected as ordinary new data (emails, bills, orders)
+that the agent has to notice:
+
+```bash
+python -m seed.seed --reset
+python -m scripts.inject_incidents --scenario demo        # FreshMart pays late + the press breaks
+python -m scripts.inject_incidents --random 3 --seed 7    # random, reproducible mix
+python -m forecast.cli run                                # ACT: gaps, causes, ranked fixes
+```
+
+See **[docs/incidents.md](docs/incidents.md)**. The original engineered cash-gap story below is
+still available with `SEED_MODE=story`.
+
 ## Setup
 
 1. **Supabase project**: create a free project at supabase.com.
@@ -57,7 +73,7 @@ python scripts/drip_email.py            # release the next held-back story email
 
 `SEED_TODAY=2026-12-01 python -m seed.seed --dry-run` reproduces the data for a specific date.
 
-## The story (what the agent will find)
+## The story mode (`SEED_MODE=story`: the original engineered gap)
 
 All dates are relative to the day you seed, so the demo always looks fresh. The constants live in
 [seed/scenario.py](seed/scenario.py).

@@ -79,6 +79,9 @@ Only **accepted** rows of `payment_signals` (`validation_status = 'validated'`) 
 | status `disputed`, no signal | The whole invoice pays 15 days later. |
 | remittance | Lands on its stated date (day 1 at the earliest), with no chance of non-payment. |
 | terms (`{"type":"terms","customer_id","terms_days"}`) | Due date = issued + stated terms for that customer. |
+| insolvency (`customer_id`) | That customer's open invoices probably never arrive (85%); its orders are dropped; no new orders. |
+| customer_lost (`customer_id`, optional `effective_date`) | No new orders; confirmed orders still ship unless dated after the cut-off. |
+| price_change (`category`, `pct`, `effective_date`) | Estimated material purchases billed from that date cost (1 + pct) more. |
 
 There's no history of kept and broken promises yet, so `p_keep` comes from config rather than being
 estimated per customer.
@@ -196,6 +199,9 @@ Still available, unchanged: `p_shortfall`, `riskiest_week`, `first_risky_week`, 
 Rates and limits default to `db.get_credit_facilities()`.
 
 ## Command line
+
+`--oracle` (demo and testing only) adds the signals a perfect email reader would extract from
+injected incidents. It reads ground truth, so the agent never uses it (see [incidents.md](incidents.md)).
 
 ```bash
 python -m forecast.cli run --as-of 2026-11-26 --charts --json out/forecast.json   # [--no-future-sales] [--no-purchases] [--save]
