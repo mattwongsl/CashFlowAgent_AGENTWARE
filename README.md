@@ -5,10 +5,9 @@ An AI agent that forecasts a small business's bank balance for the next **13 wee
 have one. It covers everything the business pays (wages, rent, suppliers, HST, loan) and flags spare
 cash, so the owner knows when they can afford stock, equipment or a hire.
 
-This repo currently contains the **data foundation**: the database schema, a deterministic seed that
-generates a realistic fake business (accounting data, bank history and a 60-day inbox), the
-data-access layer, and an email-source abstraction ready for Gmail. The Monte Carlo forecast, LLM
-calls and agent logic come next.
+The repo includes a deterministic business seed, a Monte Carlo forecast, an email classification
+pipeline, and a cash-risk analyst that publishes tested action plans for the executor.
+Use the [analyst handoff guide](docs/analyst-handoff.md) to run your own issue.
 
 > Working in a team? Read **[CONTRIBUTING.md](CONTRIBUTING.md)**: own dev databases, shared demo
 > database, and who owns what.
@@ -214,6 +213,10 @@ python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27
 From Python: `run_forecast`, `evaluate_changes`, `rank_fixes` and `size_facility` (see
 **[docs/forecast.md](docs/forecast.md)** for the method, calibration results and agent examples).
 
+Run the complete analyst workflow with `python -m app.cash_risk_analyst --as-of YYYY-MM-DD --trigger daily`.
+See the [analyst handoff guide](docs/analyst-handoff.md) for event triggers, the execution contract,
+approval requirements, and repeatable demo cases.
+
 ## Email pipeline and Mailpit
 
 See [EMAIL_EXTRACTION.md](EMAIL_EXTRACTION.md) for setup, processing, local Mailpit usage, and current limitations.
@@ -222,11 +225,11 @@ See [EMAIL_EXTRACTION.md](EMAIL_EXTRACTION.md) for setup, processing, local Mail
 
 The dashboard is a read-only local development interface. It does not change schema or business data. From the project root:
 
-1. Install Python dependencies: `venv/bin/pip install -r requirements.txt` (or use your activated Python environment).
+1. Install Python dependencies with `.venv/bin/pip install -r requirements.txt`.
 2. Add a long random `DASHBOARD_API_TOKEN` to your existing `.env`. Keep the existing Supabase service key on the backend. Do not use a Supabase key as the dashboard token.
-3. Start the API: `venv/bin/uvicorn dashboard_api.main:app --host 127.0.0.1 --port 8000 --env-file .env`.
-4. In another terminal: `cd frontend && npm install && npm run dev`. Open the localhost URL shown by Vite and enter the dashboard token.
-5. Tests: `venv/bin/python -m unittest discover -s tests/dashboard -v`, and `cd frontend && npm test && npm run build`.
+3. Start the API with `.venv/bin/uvicorn dashboard_api.main:app --host 127.0.0.1 --port 8000 --env-file .env`.
+4. In another terminal run `cd frontend && npm ci && npm run dev`. Open the localhost URL shown by Vite and enter the dashboard token.
+5. Run `.venv/bin/python -m unittest discover -s tests/dashboard -v`, and `cd frontend && npm test && npm run build` to verify your setup.
 
 The Vite development proxy forwards `/api` to the local API. The API requires `Authorization: Bearer <DASHBOARD_API_TOKEN>` for business data and permits only `http://localhost:5173` by default; `DASHBOARD_CORS_ORIGINS` can explicitly list origins. The token is kept in browser session storage. This shared-token setup is for local development only: it lacks per-user authentication, authorization, audit, rate limiting, TLS, and a production secret/session architecture. Do not expose it or the Vite server publicly.
 
@@ -234,6 +237,11 @@ The Vite development proxy forwards `/api` to the local API. The API requires `A
 
 The repository module isolates database access and reuses `app.db` date-aware functions. The dashboard uses the latest bank balance on or before the selected day, invoices issued and unpaid by that day, received unpaid bills, transactions through that day, and validated signals created through the end of the Toronto day. Receivables and payables sum those invoice and bill amounts. Search and pagination currently happen in the backend after fetching records; large datasets need database-side pagination. Accounting invoice listings currently show unpaid invoices; payment history shows fully paid invoices. Existing query helpers may not reconstruct partial payments and disputed states accurately: dispute state and bill rescheduling do not have complete event histories. The UI labels historical data as estimates.
 
-Saved forecasts are read from `forecast_runs`; the dashboard does not run a simulation. The table does not store the forecast's business date, so a saved run cannot be proven to correspond to the selected day. The chart displays available weekly median end balances; saved low percentiles describe weekly lows, not end-balance confidence bands. No unsupported band is shown. Action statuses are mutable and have no history; historical action views are suppressed. Event log rows are shown as stored. Customers are filtered by their recorded creation timestamp, which may be seed time rather than the actual business relationship date.
+Saved forecasts are read from `forecast_runs` for the selected business date. Legacy forecasts
+with an unknown business date are labeled in the chart. The chart displays weekly median end
+balances. **Agent actions** shows the dated analyst report and the bundle's current approval and
+action statuses. Event log rows are shown as stored. Customer creation timestamps can reflect
+seed time.
 
-Drafts are displayed from action `draft_text`. Sending is intentionally unavailable: the current schema lacks reliably resolved recipient and subject, durable send state, and a complete authorization/approval lifecycle. Future agent integration should add those fields and transactional send claims/idempotency, plus historical change records and forecast business dates. Never interpret a Mailpit capture as actual delivery. This dashboard does not alter the forecasting algorithm, email pipeline, or agent.
+Drafts are displayed from action `draft_text`. The executor owns recipient resolution,
+dispatch state, and delivery tracking.

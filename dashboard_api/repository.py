@@ -30,8 +30,26 @@ def records(table: str, columns: str, timestamp: str, day: date):
 
 
 def forecasts(day):
-    # run_at is the creation time; the schema does not store the forecast's as_of date.
-    return records('forecast_runs', 'id,run_at,trigger,n_simulations,shortfall_probability,worst_week,weekly_summary', 'run_at', day)
+    return db.get_dashboard_forecasts(day)
+
+
+def analyst_case(day):
+    report = db.get_latest_cash_risk_case(day)
+    state = None
+    if report:
+        plan_id = (report.get('recommendation') or {}).get('plan_id')
+        plan = db.get_action_plan(plan_id) if plan_id and report.get('action_ids') else None
+        if plan:
+            decision = plan.get('action_plan_decisions')
+            if isinstance(decision, list):
+                decision = decision[0] if decision else None
+            state = {
+                'decision': decision['decision'] if decision else None,
+                'decided_at': decision['decided_at'] if decision else None,
+                'actions': [{'id': item['id'], 'status': item['status'], 'type': item['type'],
+                             'target_id': item['target_id']} for item in plan['actions']],
+            }
+    return {'as_of': day.isoformat(), 'report': report, 'plan_state': state}
 
 
 def actions(day):

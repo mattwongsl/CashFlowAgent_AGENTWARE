@@ -36,8 +36,8 @@ us the demo stat: *"N emails in, M passed the free filter, K reached the model."
    ```bash
    git pull
    python -m db.apply_schema
-   python -m seed.seed --reset
    ```
+   Reseed your dev database only when you need a fresh fixture or when the seed data itself changed.
 3. Only **one person edits `scenario.py` at a time**. It defines the whole story, and merge conflicts in
    it are painful. Run `python -m seed.seed --dry-run` before pushing: it fails loudly if the story no
    longer holds.

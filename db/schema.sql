@@ -296,6 +296,23 @@ create table if not exists forecast_runs (
 create index if not exists forecast_runs_run_at_idx on forecast_runs (run_at);
 -- Daily risk + cash gaps of a run (forecast engine mc-1.1). Additive.
 alter table forecast_runs add column if not exists details jsonb;
+create index if not exists forecast_runs_business_date_idx on forecast_runs ((details->>'as_of'), run_at desc);
+
+create table if not exists action_plans (
+  id text primary key,
+  forecast_run_id int not null references forecast_runs(id) on delete cascade,
+  terms jsonb not null check (jsonb_typeof(terms) = 'array'),
+  requires_client_approval boolean not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists action_plan_decisions (
+  plan_id text primary key references action_plans(id) on delete cascade,
+  decision text not null check (decision in ('approved', 'rejected')),
+  client_actor text not null check (btrim(client_actor) <> ''),
+  terms jsonb not null,
+  decided_at timestamptz not null default now()
+);
 
 create table if not exists actions (
   id serial primary key,
@@ -311,6 +328,9 @@ create table if not exists actions (
 );
 create index if not exists actions_run_idx on actions (forecast_run_id);
 create index if not exists actions_created_idx on actions (created_at);
+alter table actions add column if not exists details jsonb;
+alter table actions add column if not exists plan_id text references action_plans(id) on delete cascade;
+create index if not exists actions_plan_idx on actions (plan_id);
 
 create table if not exists event_log (
   id serial primary key,
@@ -319,6 +339,298 @@ create table if not exists event_log (
   details jsonb
 );
 create index if not exists event_log_ts_idx on event_log (ts);
+create unique index if not exists cash_risk_case_idx on event_log ((details->>'case_key'))
+  where step = 'cash_risk_analyst';
+create index if not exists cash_risk_business_date_idx on event_log ((details->'baseline'->>'as_of'), id desc)
+  where step = 'cash_risk_analyst';
+
+insert into action_plans(id, forecast_run_id, terms, requires_client_approval)
+select details->>'case_key', (details->>'forecast_run_id')::int, details#>'{recommendation,actions}',
+       coalesce(details#>>'{recommendation,status}' = 'awaiting_approval', false) or exists (
+         select 1 from jsonb_array_elements(details#>'{recommendation,actions}') a
+         where a->>'type' in ('overdraft','invoice_finance','discount_offer')
+           or (a->>'cost')::numeric > 0 or (a->>'fee')::numeric > 0
+       )
+from event_log where step = 'cash_risk_analyst' and details->>'case_key' is not null
+  and jsonb_typeof(details#>'{recommendation,actions}') = 'array'
+  and details#>'{recommendation,actions}' <> '[]'::jsonb
+on conflict (id) do nothing;
+
+update actions a set plan_id = p.id,
+  status = case when p.requires_client_approval and a.status = 'approved' then 'awaiting_approval' else a.status end
+from action_plans p
+where a.plan_id is null and a.details->>'plan_id' = p.id and a.forecast_run_id = p.forecast_run_id;
+
+-- A forecast, its investigation trace and its action bundle publish together.
+create or replace function save_cash_risk_case(p_report jsonb)
+returns jsonb language plpgsql security invoker set search_path = public as $$
+declare
+  case_key text := p_report->>'case_key';
+  forecast_row jsonb := p_report->'forecast';
+  saved jsonb;
+  analysis_event_id int;
+  run_id int;
+  proposal jsonb;
+  proposals jsonb := coalesce(p_report#>'{recommendation,actions}', '[]');
+  needs_approval boolean;
+  action_id int;
+  action_ids jsonb := '[]'::jsonb;
+begin
+  if case_key is null or case_key = '' then raise exception 'case key required'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(case_key, 0));
+  select id, details into analysis_event_id, saved from event_log
+    where step = 'cash_risk_analyst' and details->>'case_key' = case_key;
+  if found then
+    if saved->>'status' = 'monitor' or saved ? 'recommendation' then return saved; end if;
+    run_id := (saved->>'forecast_run_id')::int;
+    insert into event_log(step,details) values ('cash_risk_analyst_attempt', saved - 'forecast');
+  else
+    insert into forecast_runs(trigger,n_simulations,shortfall_probability,worst_week,weekly_summary,details)
+    values (forecast_row->>'trigger',(forecast_row->>'n_simulations')::int,
+            (forecast_row->>'shortfall_probability')::numeric,(forecast_row->>'worst_week')::int,
+            forecast_row->'weekly_summary',forecast_row->'details') returning id into run_id;
+  end if;
+
+  if proposals <> '[]' then
+    select coalesce(p_report#>>'{recommendation,status}' = 'awaiting_approval', false) or exists (
+      select 1 from jsonb_array_elements(proposals) a
+      where a->>'type' in ('overdraft', 'invoice_finance', 'discount_offer')
+        or (a->>'cost')::numeric > 0 or (a->>'fee')::numeric > 0
+    ) into needs_approval;
+    insert into action_plans(id, forecast_run_id, terms, requires_client_approval)
+    values (case_key, run_id, proposals, needs_approval);
+    if needs_approval then
+      p_report := jsonb_set(p_report, '{recommendation,status}', '"awaiting_approval"');
+    end if;
+  end if;
+
+  for proposal in select value from jsonb_array_elements(proposals)
+  loop
+    insert into actions(forecast_run_id,type,target_type,target_id,cost,status,draft_text,details,plan_id)
+    values (run_id,proposal->>'type',proposal->>'target_type',(proposal->>'target_id')::int,
+            (proposal->>'cost')::numeric,p_report#>>'{recommendation,status}',
+            proposal->>'draft_text',proposal || jsonb_build_object('plan_id', case_key),case_key)
+    returning id into action_id;
+    action_ids := action_ids || to_jsonb(action_id);
+  end loop;
+  saved := p_report || jsonb_build_object('forecast_run_id', run_id, 'action_ids', action_ids);
+  if analysis_event_id is null then
+    insert into event_log(step,details) values ('cash_risk_analyst', saved);
+  else
+    update event_log set details = saved where id = analysis_event_id;
+  end if;
+  return saved;
+end $$;
+revoke execute on function save_cash_risk_case(jsonb) from public;
+
+create or replace function decide_action_plan(p_plan_id text, p_decision text, p_client_actor text, p_terms jsonb)
+returns action_plan_decisions language plpgsql security invoker set search_path = public as $$
+declare plan action_plans%rowtype; saved action_plan_decisions%rowtype;
+begin
+  if p_decision is null or p_decision not in ('approved', 'rejected')
+     or p_client_actor is null or btrim(p_client_actor) = '' then raise exception 'a client decision and actor are required'; end if;
+  select * into strict plan from action_plans where id = p_plan_id for update;
+  if p_terms is distinct from plan.terms then raise exception 'plan terms changed'; end if;
+  if not plan.requires_client_approval then raise exception 'plan does not require client approval'; end if;
+  select * into saved from action_plan_decisions where plan_id = p_plan_id;
+  if found then
+    if saved.decision <> p_decision or saved.client_actor <> p_client_actor then
+      raise exception 'a decision already exists for this plan';
+    end if;
+    return saved;
+  end if;
+  insert into action_plan_decisions(plan_id, decision, client_actor, terms)
+  values (p_plan_id, p_decision, p_client_actor, plan.terms) returning * into saved;
+  update actions set status = p_decision where plan_id = p_plan_id and status = 'awaiting_approval';
+  return saved;
+end $$;
+revoke execute on function decide_action_plan(text,text,text,jsonb) from public;
+
+-- An agreement is recorded once its terms are confirmed. Installments replace the original date in forecasts.
+create table if not exists bill_payment_schedules (
+  id serial primary key,
+  bill_id int not null unique references bills(id) on delete cascade,
+  confirmation_ref text not null check (btrim(confirmation_ref) <> ''),
+  source_plan_id text,
+  fee numeric(12,2) not null check (fee >= 0),
+  prior_transaction_ids int[] not null default '{}',
+  confirmed_at timestamptz not null default now()
+);
+
+create table if not exists bill_payment_installments (
+  id serial primary key,
+  schedule_id int not null references bill_payment_schedules(id) on delete cascade,
+  pay_on date not null,
+  amount numeric(12,2) not null check (amount > 0)
+);
+create index if not exists bill_installments_schedule_idx on bill_payment_installments (schedule_id);
+
+create table if not exists bill_payment_allocations (
+  installment_id int not null references bill_payment_installments(id) on delete cascade,
+  transaction_id int not null references bank_transactions(id),
+  amount numeric(12,2) not null check (amount > 0),
+  recorded_at timestamptz not null default now(),
+  primary key (installment_id, transaction_id)
+);
+create index if not exists bill_allocations_transaction_idx on bill_payment_allocations (transaction_id);
+
+create or replace function confirm_bill_payment_schedule(p_bill_id int, p_confirmation_ref text,
+  p_installments jsonb, p_fee numeric default 0, p_plan_id text default null)
+returns int language plpgsql security invoker set search_path = public as $$
+declare
+  bill bills%rowtype; existing bill_payment_schedules%rowtype;
+  paid numeric; prior_transaction_ids int[]; total numeric; schedule_id int;
+begin
+  select * into strict bill from bills where id = p_bill_id for update;
+  if jsonb_typeof(p_installments) is distinct from 'array' or p_fee is null or p_fee < 0
+     or p_fee <> round(p_fee, 2) then raise exception 'invalid schedule terms'; end if;
+  if jsonb_array_length(p_installments) < 2 or exists (
+    select 1 from jsonb_to_recordset(p_installments) as i(pay_on date, amount numeric)
+    where i.pay_on is null or i.amount is null or i.amount <= 0 or i.amount <> round(i.amount, 2)
+  ) or exists (select 1 from jsonb_array_elements(p_installments) item
+               where item - array['pay_on','amount'] <> '{}'::jsonb)
+  then raise exception 'a split requires valid installment dates and positive amounts in cents'; end if;
+
+  select * into existing from bill_payment_schedules where bill_id = p_bill_id;
+  if found then
+    if existing.confirmation_ref = p_confirmation_ref and existing.fee = p_fee
+      and existing.source_plan_id is not distinct from p_plan_id and p_installments = (
+        select jsonb_agg(jsonb_build_object('pay_on', i.pay_on, 'amount', i.amount) order by i.id)
+        from bill_payment_installments i where i.schedule_id = existing.id
+      ) then return existing.id; end if;
+    raise exception 'this bill already has a confirmed schedule';
+  end if;
+  if bill.paid_date is not null or not coalesce(bill.is_movable,false) or bill.supplier_id is null then
+    raise exception 'the bill must be an unpaid, movable supplier bill';
+  end if;
+
+  if p_plan_id is not null or p_fee > 0 then
+    if not exists (
+      select 1 from action_plans p
+      left join action_plan_decisions d on d.plan_id = p.id
+      cross join lateral jsonb_array_elements(p.terms) a
+      where p.id = p_plan_id and a->>'type' = 'split_supplier_payment'
+        and (a->>'target_id')::int = p_bill_id and coalesce((a->>'fee')::numeric,0) = p_fee
+        and a->'installments' = p_installments
+        and (d.decision = 'approved' and d.terms = p.terms
+             or not p.requires_client_approval and p_fee = 0)
+        and exists (select 1 from actions saved where saved.plan_id = p.id and saved.status = 'approved'
+                    and saved.details - 'plan_id' = a)
+    ) then raise exception 'the exact schedule requires a matching plan and applicable client approval'; end if;
+  end if;
+
+  select coalesce(sum(-amount), 0), coalesce(array_agg(id), '{}') into paid, prior_transaction_ids from bank_transactions
+    where bill_id = p_bill_id and amount < 0 and date <= (now() at time zone 'America/Toronto')::date;
+  select sum(i.amount) into total from jsonb_to_recordset(p_installments) as i(pay_on date, amount numeric);
+  if paid >= bill.amount or total <> bill.amount - paid + p_fee then
+    raise exception 'installments must sum to the outstanding bill amount plus its confirmed fee';
+  end if;
+  insert into bill_payment_schedules(bill_id, confirmation_ref, source_plan_id, fee, prior_transaction_ids)
+    values (p_bill_id, p_confirmation_ref, p_plan_id, p_fee, prior_transaction_ids) returning id into schedule_id;
+  insert into bill_payment_installments(schedule_id,pay_on,amount)
+    select schedule_id,i.pay_on,i.amount from jsonb_to_recordset(p_installments) as i(pay_on date,amount numeric);
+  update actions set status = 'done' where plan_id = p_plan_id and type = 'split_supplier_payment'
+    and target_id = p_bill_id and status = 'approved' and details->'installments' = p_installments
+    and coalesce((details->>'fee')::numeric,0) = p_fee;
+  insert into event_log(step,details) values ('bill_payment_schedule_confirmed', jsonb_build_object(
+    'schedule_id',schedule_id,'bill_id',p_bill_id,'plan_id',p_plan_id,'confirmation_ref',p_confirmation_ref));
+  return schedule_id;
+end $$;
+revoke execute on function confirm_bill_payment_schedule(int,text,jsonb,numeric,text) from public;
+
+create or replace function allocate_bill_payment(p_installment_id int, p_transaction_id int, p_amount numeric)
+returns bill_payment_allocations language plpgsql security invoker set search_path = public as $$
+declare
+  item bill_payment_installments%rowtype; schedule bill_payment_schedules%rowtype;
+  bank bank_transactions%rowtype; allocation bill_payment_allocations%rowtype;
+  allocated numeric; item_paid numeric;
+begin
+  if p_amount is null or p_amount <= 0 or p_amount <> round(p_amount,2) then
+    raise exception 'allocate a positive amount in cents';
+  end if;
+  select * into strict item from bill_payment_installments where id = p_installment_id;
+  select * into strict schedule from bill_payment_schedules where id = item.schedule_id for update;
+  select * into strict bank from bank_transactions where id = p_transaction_id for update;
+  select * into allocation from bill_payment_allocations
+    where installment_id = p_installment_id and transaction_id = p_transaction_id;
+  if found then
+    if allocation.amount <> p_amount then raise exception 'payment already matched with a different amount'; end if;
+    return allocation;
+  end if;
+  if bank.amount >= 0 or bank.invoice_id is not null
+      or bank.bill_id is not null and bank.bill_id <> schedule.bill_id
+      or p_transaction_id = any(schedule.prior_transaction_ids)
+      or bank.date < (schedule.confirmed_at at time zone 'America/Toronto')::date
+      or bank.date > (now() at time zone 'America/Toronto')::date then
+    raise exception 'match an outgoing bank transaction for this bill on or after confirmation';
+  end if;
+  select coalesce(sum(amount), 0) into allocated from bill_payment_allocations where transaction_id = p_transaction_id;
+  select coalesce(sum(amount), 0) into item_paid from bill_payment_allocations where installment_id = p_installment_id;
+  if allocated + p_amount > -bank.amount or item_paid + p_amount > item.amount then
+    raise exception 'allocation exceeds the transaction or installment balance';
+  end if;
+  insert into bill_payment_allocations(installment_id,transaction_id,amount)
+    values (p_installment_id,p_transaction_id,p_amount) returning * into allocation;
+  update bank_transactions set bill_id = schedule.bill_id where id = p_transaction_id and bill_id is null;
+  if (select sum(a.amount) from bill_payment_allocations a join bill_payment_installments i on i.id = a.installment_id
+      where i.schedule_id = schedule.id) = (select sum(i.amount) from bill_payment_installments i where i.schedule_id = schedule.id) then
+    update bills set paid_date = (
+      select max(t.date) from bill_payment_allocations a join bill_payment_installments i on i.id = a.installment_id
+      join bank_transactions t on t.id = a.transaction_id where i.schedule_id = schedule.id
+    ) where id = schedule.bill_id;
+  end if;
+  return allocation;
+end $$;
+revoke execute on function allocate_bill_payment(int,int,numeric) from public;
+
+create or replace function bill_payment_schedule_as_of(p_as_of date)
+returns table(bill_id int, installment_id int, pay_on date, amount numeric, remaining_amount numeric)
+language sql stable security invoker set search_path = public as $$
+  select s.bill_id, i.id, i.pay_on, i.amount, i.amount - coalesce(sum(a.amount) filter (
+    where t.date <= p_as_of and a.recorded_at < (p_as_of+1)::timestamp at time zone 'America/Toronto'
+  ),0)
+  from bill_payment_schedules s join bill_payment_installments i on i.schedule_id = s.id
+  left join bill_payment_allocations a on a.installment_id = i.id
+  left join bank_transactions t on t.id = a.transaction_id
+  where s.confirmed_at < (p_as_of+1)::timestamp at time zone 'America/Toronto'
+  group by s.bill_id, i.id order by i.pay_on, i.id
+$$;
+revoke execute on function bill_payment_schedule_as_of(date) from public;
+
+-- Apply a due-date move only while the approved terms still match the ledger.
+create or replace function apply_bill_due_date_move(p_action_id int)
+returns bills language plpgsql security invoker set search_path = public as $$
+declare item actions%rowtype; bill bills%rowtype; plan action_plans%rowtype; linked_plan_id text; old_date date; new_date date;
+begin
+  select plan_id into strict linked_plan_id from actions where id = p_action_id;
+  select * into strict plan from action_plans where id = linked_plan_id for share;
+  select * into strict item from actions where id = p_action_id for update;
+  if item.type is distinct from 'reschedule_bill' or item.target_type is distinct from 'bill'
+     or item.details ? 'verification_needed' then raise exception 'this action requires a different executor'; end if;
+  if item.plan_id is distinct from linked_plan_id or not exists (
+    select 1 from jsonb_array_elements(plan.terms) t where t = item.details - 'plan_id'
+  ) then
+    raise exception 'action terms differ from the recorded plan'; end if;
+  select * into strict bill from bills where id = item.target_id for update;
+  if item.status = 'done' then return bill; end if;
+  if item.status is distinct from 'approved' or plan.requires_client_approval and not exists (
+    select 1 from action_plan_decisions where plan_id = plan.id and decision = 'approved' and terms = plan.terms
+  ) then raise exception 'the plan requires approval before execution'; end if;
+  old_date := (item.details->>'old_pay_date')::date;
+  new_date := (item.details->>'new_pay_date')::date;
+  if not coalesce(bill.is_movable,false) or bill.paid_date is not null or new_date is distinct from bill.due_date
+      or old_date is null or old_date >= bill.due_date
+      or new_date < (now() at time zone 'America/Toronto')::date
+      or coalesce(bill.scheduled_pay_date,bill.due_date) <> old_date
+      or exists (select 1 from bill_payment_schedules where bill_id = bill.id) then
+    raise exception 'the bill no longer matches the planned move'; end if;
+  update bills set scheduled_pay_date = new_date where id = bill.id returning * into bill;
+  update actions set status = 'done' where id = p_action_id;
+  insert into event_log(step,details) values ('bill_due_date_move', jsonb_build_object(
+    'action_id',p_action_id,'plan_id',plan.id,'bill_id',bill.id,'old_pay_date',old_date,'new_pay_date',new_date));
+  return bill;
+end $$;
+revoke execute on function apply_bill_due_date_move(int) from public;
 
 -- ---------------------------------------------------------------- seed + incidents (admin / scoring only)
 
@@ -380,7 +692,8 @@ begin
   foreach t in array array['customers','products','purchase_orders','invoices','invoice_lines',
                            'suppliers','bills','bank_transactions','bank_balance','credit_facilities',
                            'emails','sync_state','processed_emails','payment_signals','forecast_runs',
-                           'actions','event_log','seed_meta','incidents']
+                           'actions','action_plans','action_plan_decisions','event_log','seed_meta','incidents',
+                           'bill_payment_schedules','bill_payment_installments','bill_payment_allocations']
   loop
     execute format('alter table %I enable row level security', t);
   end loop;
@@ -392,6 +705,12 @@ begin
     grant usage on schema public to service_role;
     grant all on all tables in schema public to service_role;
     grant all on all sequences in schema public to service_role;
+    grant execute on function save_cash_risk_case(jsonb) to service_role;
+    grant execute on function decide_action_plan(text,text,text,jsonb) to service_role;
+    grant execute on function confirm_bill_payment_schedule(int,text,jsonb,numeric,text) to service_role;
+    grant execute on function allocate_bill_payment(int,int,numeric) to service_role;
+    grant execute on function bill_payment_schedule_as_of(date) to service_role;
+    grant execute on function apply_bill_due_date_move(int) to service_role;
   end if;
 end $$;
 

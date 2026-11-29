@@ -14,13 +14,15 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
+from postgrest.exceptions import APIError
 from supabase import Client, create_client
 
 Row = dict[str, Any]
 PAGE = 1000          # PostgREST max rows per request
 
 UNPAID_STATUSES = ["sent", "overdue", "disputed", "partially_paid"]
-AGENT_TABLES = ["processed_emails", "payment_signals", "forecast_runs", "actions", "event_log"]
+AGENT_TABLES = ["processed_emails", "payment_signals", "forecast_runs", "actions", "action_plans",
+                "action_plan_decisions", "event_log"]
 
 # Columns of `emails` the agent may see. gt_* columns are deliberately absent.
 EMAIL_AGENT_COLUMNS = ("id, message_id, thread_id, source, from_name, from_address, to_address, cc, subject, "
@@ -219,6 +221,51 @@ def get_all_purchase_order_numbers() -> list[str]:
 
 # ----------------------------------------------------------------------------- bills / bank / credit
 
+def get_bill_payment_schedule(as_of: date | str) -> dict[int, list[Row]]:
+    """Amounts remaining on confirmed installments at the business cutoff."""
+    try:
+        rows = _all(client().rpc("bill_payment_schedule_as_of", {"p_as_of": _iso(as_of)}))
+    except APIError as exc:
+        if exc.code not in ("PGRST202", "42883"):
+            raise
+        return {}  # Legacy database before the schedule migration.
+    schedules: dict[int, list[Row]] = {}
+    for row in rows:
+        _num(row, "amount", "remaining_amount")
+        remaining = row["remaining_amount"]
+        row["status"] = "settled" if remaining == 0 else "partially_paid" if remaining < row["amount"] else "unpaid"
+        schedules.setdefault(row["bill_id"], []).append(row)
+    return schedules
+
+
+def _unpaid_bill_filter(query, cutoff: str, schedules: dict[int, list[Row]], *, historical: bool = True):
+    clauses = ["paid_date.is.null"]
+    if historical:
+        clauses.append(f"paid_date.gt.{cutoff}")
+    if schedules:
+        clauses.append(f"id.in.({','.join(map(str, schedules))})")
+    return query.or_(",".join(clauses))
+
+
+def _expand_bill_payments(rows: list[Row], schedules: dict[int, list[Row]], until: str | None,
+                          *, planned_cutoff: bool) -> list[Row]:
+    result = []
+    for bill in rows:
+        if bill["id"] not in schedules:
+            pay = (bill.get("scheduled_pay_date") or bill["due_date"]) if planned_cutoff else bill["due_date"]
+            if until is None or pay <= until:
+                result.append(bill)
+            continue
+        for installment in schedules[bill["id"]]:
+            amount, pay_on = installment["remaining_amount"], installment["pay_on"]
+            if amount > 0 and (until is None or pay_on <= until):
+                result.append(dict(bill, amount=amount, installment_id=installment["installment_id"],
+                                   original_due_date=bill["due_date"], scheduled_pay_date=pay_on,
+                                   due_date=pay_on, is_movable=False, is_recurring=False, paid_date=None))
+    result.sort(key=lambda r: (r.get("scheduled_pay_date") or r["due_date"], r["id"], r.get("installment_id", 0)))
+    return result
+
+
 def get_upcoming_bills(until_date: date | str | None = None, *, as_of: date | str | None = None) -> list[Row]:
     """Unpaid bills ordered by planned pay date (incl. is_movable, scheduled_pay_date, due_date, supplier).
 
@@ -232,35 +279,31 @@ def get_upcoming_bills(until_date: date | str | None = None, *, as_of: date | st
       * planned pay date (scheduled_pay_date, else due_date) <= until_date, if given.
         Overdue bills with a pay date before as_of are kept: they are still owed.
     """
+    cutoff = _iso(as_of) or datetime.now(ZoneInfo("America/Toronto")).date().isoformat()
+    until = _iso(until_date)
+    schedules = get_bill_payment_schedule(cutoff)
     if as_of is None:
-        q = (client().table("bills").select("*, suppliers(name, email, category)").is_("paid_date", "null")
-             .order("scheduled_pay_date"))
-        if until_date is not None:
-            q = q.lte("due_date", _iso(until_date))
+        q = client().table("bills").select("*, suppliers(name, email, category)").order("scheduled_pay_date")
+        q = _unpaid_bill_filter(q, cutoff, schedules, historical=False)
         rows = _all(q)
         for r in rows:
             sup = r.pop("suppliers", None) or {}
             r["supplier_name"], r["supplier_email"] = sup.get("name"), sup.get("email")
             _num(r, "amount")
-        return rows
+        return _expand_bill_payments(rows, schedules, until, planned_cutoff=False)
 
-    cutoff, until = _iso(as_of), _iso(until_date)
     q = (client().table("bills")
          .select("id, supplier_id, category, amount, bill_date, due_date, scheduled_pay_date, is_movable, "
                  "is_recurring, description, paid_date, suppliers(name)")
-         .or_(f"paid_date.is.null,paid_date.gt.{cutoff}")
          .or_(f"bill_date.lte.{cutoff},is_recurring.is.true")
          .order("id"))
+    q = _unpaid_bill_filter(q, cutoff, schedules)
     rows = []
     for r in _all(q):
-        pay = r["scheduled_pay_date"] or r["due_date"]
-        if until is not None and pay > until:
-            continue
         r["supplier_name"] = (r.pop("suppliers", None) or {}).get("name")
         r.pop("paid_date")        # unpaid as of as_of by construction; a later paid_date is future knowledge
         rows.append(_num(r, "amount"))
-    rows.sort(key=lambda r: (r["scheduled_pay_date"] or r["due_date"], r["id"]))
-    return rows
+    return _expand_bill_payments(rows, schedules, until, planned_cutoff=True)
 
 
 def get_order_book(as_of: date | str | None = None) -> list[Row]:
@@ -285,15 +328,36 @@ def get_order_book(as_of: date | str | None = None) -> list[Row]:
 def get_unpaid_bills_as_of(as_of: date | str) -> list[Row]:
     """Return bills already received and still unpaid at the end of the given day."""
     cutoff = _iso(as_of)
+    schedules = get_bill_payment_schedule(cutoff)
     query = (
         client().table("bills")
         .select("id, supplier_id, category, amount, bill_date, due_date, scheduled_pay_date, is_movable")
         .lte("bill_date", cutoff)
-        .or_(f"paid_date.is.null,paid_date.gt.{cutoff}")
         .order("due_date")
         .order("id")
     )
-    return [_num(row, "amount") for row in _all(query)]
+    rows = []
+    for row in _all(_unpaid_bill_filter(query, cutoff, schedules)):
+        if row["id"] in schedules:
+            outstanding = round(sum(item["remaining_amount"] for item in schedules[row["id"]]), 2)
+            if outstanding <= 0:
+                continue
+            row["amount"] = outstanding
+        rows.append(_num(row, "amount"))
+    return rows
+
+
+def confirm_bill_payment_schedule(bill_id: int, confirmation_ref: str, installments: list[Row], *,
+                                  fee: float = 0, plan_id: str | None = None) -> int:
+    """Record a confirmed agreement. A fee requires the exact client-approved plan."""
+    return client().rpc("confirm_bill_payment_schedule", {"p_bill_id": bill_id, "p_confirmation_ref": confirmation_ref,
+                         "p_installments": installments, "p_fee": fee, "p_plan_id": plan_id}).execute().data
+
+
+def allocate_bill_payment(installment_id: int, transaction_id: int, amount: float) -> Row:
+    data = client().rpc("allocate_bill_payment", {"p_installment_id": installment_id,
+                        "p_transaction_id": transaction_id, "p_amount": amount}).execute().data
+    return data[0] if isinstance(data, list) else data
 
 def get_current_balance(as_of: date | str | None = None) -> Row | None:
     """Return the latest bank balance on or before the requested date."""
@@ -468,6 +532,17 @@ def save_forecast_run(trigger: str, n_simulations: int, shortfall_probability: f
     return client().table("forecast_runs").insert(row).execute().data[0]["id"]
 
 
+def get_dashboard_forecasts(as_of: date) -> list[Row]:
+    columns = "id,run_at,trigger,n_simulations,shortfall_probability,worst_week,weekly_summary,as_of:details->>as_of"
+    query = client().table("forecast_runs").select(columns)
+    rows = _all(query.eq("details->>as_of", as_of.isoformat()).order("run_at", desc=True).order("id", desc=True))
+    if rows:
+        return rows
+    end = datetime.combine(as_of + timedelta(days=1), datetime.min.time(), ZoneInfo("America/Toronto"))
+    return _all(client().table("forecast_runs").select(columns).is_("details->>as_of", "null")
+                .lt("run_at", end.isoformat()).order("run_at", desc=True).order("id", desc=True))
+
+
 def save_action(forecast_run_id: int | None, type: str, target_type: str, target_id: int, status: str,
                 cost: float | None = None, risk_removed: float | None = None, draft_text: str | None = None) -> int:
     """Store a proposed/executed action; returns its id."""
@@ -482,6 +557,55 @@ def update_action_status(action_id: int, status: str) -> None:
 
 def log_event(step: str, details: dict[str, Any]) -> None:
     client().table("event_log").insert({"step": step, "details": details}).execute()
+
+
+def get_cash_risk_case(case_key: str) -> Row | None:
+    rows = (client().table("event_log").select("details").eq("step", "cash_risk_analyst")
+            .eq("details->>case_key", case_key).limit(1).execute().data)
+    return rows[0]["details"] if rows else None
+
+
+def get_latest_cash_risk_case(as_of: date) -> Row | None:
+    rows = (client().table("event_log").select("details").eq("step", "cash_risk_analyst")
+            .eq("details->baseline->>as_of", as_of.isoformat()).order("id", desc=True).limit(1).execute().data)
+    return rows[0]["details"] if rows else None
+
+
+def save_cash_risk_case(report: Row) -> Row:
+    """Atomically save one forecast, trace and optional recommendation bundle."""
+    return client().rpc("save_cash_risk_case", {"p_report": report}).execute().data
+
+
+def decide_action_plan(plan_id: str, decision: str, client_actor: str, terms: list[Row]) -> Row:
+    """Record a decision from an authenticated client against the exact terms they reviewed."""
+    data = client().rpc("decide_action_plan", {"p_plan_id": plan_id, "p_decision": decision,
+                        "p_client_actor": client_actor, "p_terms": terms}).execute().data
+    return data[0] if isinstance(data, list) else data
+
+
+def get_action_plan(plan_id: str) -> Row | None:
+    rows = (client().table("action_plans").select("*,action_plan_decisions(*),actions(*)")
+            .eq("id", plan_id).limit(1).execute().data)
+    return rows[0] if rows else None
+
+
+def apply_bill_due_date_move(action_id: int) -> Row:
+    """Apply a verified action once, using its recorded dates and bundle decision."""
+    data = client().rpc("apply_bill_due_date_move", {"p_action_id": action_id}).execute().data
+    return data[0] if isinstance(data, list) else data
+
+
+def get_payment_review_emails(as_of: date | str) -> list[Row]:
+    """Unresolved classifications and candidate references visible by the business cutoff."""
+    day = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of
+    end = datetime.combine(day + timedelta(days=1), datetime.min.time(), ZoneInfo("America/Toronto")).isoformat()
+    rows = _all(client().table("processed_emails")
+                .select("message_id,classification,extraction_result,email:emails!inner(subject,received_at)")
+                .eq("status", "review_required").eq("email.visible", True)
+                .lt("processed_at", end).lt("email.received_at", end).order("processed_at").order("message_id"))
+    return [{"message_id": row["message_id"], "classification": row["classification"], **row["email"],
+             "candidates": [{k: signal.get(k) for k in ("invoice_number", "type", "evidence")}
+                            for signal in (row["extraction_result"] or {}).get("signals", [])]} for row in rows]
 
 
 # ----------------------------------------------------------------------------- forecast inputs (read-only)
