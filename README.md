@@ -250,6 +250,14 @@ python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27
 From Python: `run_forecast`, `evaluate_changes`, `rank_fixes` and `size_facility` (see
 **[docs/forecast.md](docs/forecast.md)** for the method, calibration results and agent examples).
 
+## Models
+
+- **Email reader:** Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`), unchanged.
+- **Agent:** Adaption Labs, `deepseek-v4-flash` by default (`ADAPTION_API_KEY`, `ADAPTION_MODEL`). Use
+  `app.llm.AdaptionClient().chat(messages, schema=..., tools=...)`. It gives structured output
+  (validated), returns tool calls without running them, respects the kill switch, and audits credits
+  for every call. Wrap outside text with `app.llm.untrusted()`.
+
 ## Safety and the Trap Pack
 
 Guardrails, a kill switch, an audit trail and a live monitor, all in code: see

@@ -49,3 +49,21 @@ def check() -> None:
     """Raise Killed if the switch is on (call before every step)."""
     if is_killed():
         raise Killed("kill switch is on")
+
+
+def run_with_kill_switch(fn, *args, poll: float = 0.25, **kwargs):
+    """Run fn in a worker thread, polling the kill switch; on kill, abandon it (result discarded) and raise Killed."""
+    import concurrent.futures
+    check()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(fn, *args, **kwargs)
+    try:
+        while True:
+            done, _ = concurrent.futures.wait([fut], timeout=poll)
+            if done:
+                return fut.result()
+            if is_killed():
+                fut.cancel()
+                raise Killed("kill switch pulled during the call")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)

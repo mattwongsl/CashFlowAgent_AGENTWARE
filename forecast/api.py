@@ -175,7 +175,7 @@ def _evaluate(base_inp: ForecastInputs, base_sim: SimOutput, levers: list[C.Leve
         label=label or (levers[0].label(base_inp) if len(levers) == 1 else f"{len(levers)} changes"),
         kind=kind or (type(levers[0]).__name__ if len(levers) == 1 else "combined"),
         changes=[lv.describe() for lv in levers], free=free,
-        needs_approval=any(lv.needs_approval for lv in levers) or cost > 0,
+        needs_approval=_needs_approval(base_inp, levers),
         notes=notes, p_shortfall_before=round(pb, 4), p_shortfall_after=round(pa, 4),
         risk_removed=round(removed, 4), risk_removed_rel=round(removed / pb, 4) if pb > 0 else 0.0,
         worst_week_p_before=round(float(wb.max()), 4), worst_week_p_after=round(float(wa.max()), 4),
@@ -187,6 +187,20 @@ def _evaluate(base_inp: ForecastInputs, base_sim: SimOutput, levers: list[C.Leve
         is_baseline=not levers, p_shortfall_91d_before=round(pb, 4), p_shortfall_91d_after=round(pa, 4),
         expected_days_below_before=round(_days_below(base_sim), 2), expected_days_below_after=round(_days_below(after), 2),
         gaps=per_gap, touches=_touches(levers), expected_effect=effect)
+
+
+def _needs_approval(inp: ForecastInputs, levers: list[C.Lever]) -> bool:
+    """Owner approval per the guardrail policy (config/guardrails.json): free fixes and reminders are
+    automatic, small discounts are automatic within limits, borrowing and anything else needs the owner.
+    (Weekly budgets and reminder frequency are checked again when the action is executed.)"""
+    from app import guardrails
+    policy = guardrails.load_policy()
+    for lv in levers:
+        d = lv.describe()
+        amount = inp.invoice(d["invoice_id"]).amount if d.get("invoice_id") is not None else None
+        if guardrails.lever_needs_approval(d, amount, policy):
+            return True
+    return False
 
 
 def evaluate_changes(as_of: date | str | None = None, changes: list[C.Lever] | C.Lever = (), *,

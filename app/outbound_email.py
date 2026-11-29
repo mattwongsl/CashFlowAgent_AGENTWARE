@@ -14,6 +14,7 @@ from email.utils import make_msgid, parseaddr
 
 from app import db
 from app import gmail_sender
+from app import guardrails
 
 
 def stage_reminders(evaluation, forecast_run_id: int) -> list[int]:
@@ -57,6 +58,14 @@ def _open_invoice(invoice_id: int) -> dict:
     if invoice.get("amount_outstanding", 0) <= 0:
         raise ValueError("Invoice has no outstanding balance")
     return invoice
+
+
+def _check_policy(content: dict) -> None:
+    """Guardrail policy (config/guardrails.json): reminders go out automatically only to the customer's
+    known address and at most once per invoice per week; otherwise PermissionError before any claim."""
+    invoice = _open_invoice(content["invoice_id"])
+    guardrails.enforce("reminder", "invoice", content["invoice_id"], recipient=content["to_address"],
+                       customer=db.get_customer(invoice["customer_id"]), history=db.get_recent_actions(7))
 
 
 def _address(value: str) -> str:
@@ -103,6 +112,7 @@ def send_to_mailpit(action_id: int, business_email: str, review_digest: str) -> 
     content = preview(action_id, business_email)
     if not review_digest or review_digest != content["review_digest"]:
         raise ValueError("Review digest does not match the current message; preview again")
+    _check_policy(content)
     action = db.get_action(action_id)
     if not action or action.get("draft_text") != content["body"] or action.get("target_id") != content["invoice_id"]:
         raise ValueError("Action changed; preview again")
@@ -135,6 +145,7 @@ def send_via_gmail(action_id: int, business_email: str, review_digest: str) -> d
     content = preview(action_id, business_email)
     if not review_digest or review_digest != content["review_digest"]:
         raise ValueError("Review digest does not match the current message; preview again")
+    _check_policy(content)
     # Verify both credentials and account identity before acquiring the send claim.
     creds = gmail_sender.authorized_sender(content["from_address"])
     action = db.get_action(action_id)
