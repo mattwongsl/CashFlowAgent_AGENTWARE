@@ -1,17 +1,18 @@
-"""Local read-only API. Set DASHBOARD_API_TOKEN before starting."""
+"""Local dashboard API. Set DASHBOARD_API_TOKEN before starting."""
 import hmac
 import os
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from . import repository as repo
+from app import outbound_email
 
 app = FastAPI(title='Agentware dashboard API', docs_url=None, redoc_url=None, openapi_url=None)
 origins = [x.strip() for x in os.getenv('DASHBOARD_CORS_ORIGINS', 'http://localhost:5173').split(',') if x.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET'], allow_headers=['Authorization'])
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST'], allow_headers=['Authorization', 'Content-Type'])
 
 class Page(BaseModel):
     items: list[dict[str, Any]]
@@ -28,6 +29,9 @@ class Dashboard(BaseModel):
     bills: list[dict[str, Any]]
     transactions: list[dict[str, Any]]
     signals: list[dict[str, Any]]
+
+class SendReminder(BaseModel):
+    review_digest: str
 
 
 def auth(authorization: str = Header(default='')):
@@ -56,6 +60,32 @@ def paginate(rows, offset, limit, q=''):
 
 @app.get('/api/health')
 def health(): return {'status': 'ok'}
+
+
+def business_email():
+    value = os.getenv('BUSINESS_EMAIL', '')
+    if not value: raise HTTPException(503, 'BUSINESS_EMAIL must be configured')
+    return value
+
+
+@app.get('/api/email-drafts/{action_id}/preview', dependencies=[Depends(auth)])
+def preview_draft(action_id: int):
+    try: return outbound_email.preview(action_id, business_email())
+    except HTTPException: raise
+    except ValueError: raise HTTPException(409, 'This draft is no longer eligible. Refresh and review it again.') from None
+    except Exception: raise HTTPException(503, 'Draft is unavailable.') from None
+
+
+@app.post('/api/email-drafts/{action_id}/send', dependencies=[Depends(auth)])
+def send_draft(action_id: int, body: SendReminder, request: Request):
+    origin = request.headers.get('origin')
+    if origin and origin not in origins:
+        raise HTTPException(403, 'Origin is not allowed')
+    try: return outbound_email.send_via_gmail(action_id, business_email(), body.review_digest)
+    except HTTPException: raise
+    except ValueError: raise HTTPException(409, 'Draft or Gmail account changed. Review the draft and Gmail account again.') from None
+    except Exception:
+        raise HTTPException(503, 'Send could not be confirmed. Check the action and Gmail Sent before trying again.') from None
 
 @app.get('/api/dashboard', response_model=Dashboard, dependencies=[Depends(auth)])
 def dashboard(as_of: date = Depends(day)):

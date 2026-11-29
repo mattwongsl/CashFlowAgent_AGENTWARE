@@ -478,6 +478,24 @@ def update_action_status(action_id: int, status: str) -> None:
     client().table("actions").update({"status": status}).eq("id", action_id).execute()
 
 
+def get_action(action_id: int) -> Row | None:
+    rows = client().table("actions").select("*").eq("id", action_id).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def claim_reminder(action: Row) -> bool:
+    """Atomically claim the exact draft reviewed by the operator, once only."""
+    q = (client().table("actions").update({"status": "sending"})
+         .eq("id", action["id"]).eq("status", "awaiting_approval")
+         .eq("type", "reminder").eq("target_type", "invoice")
+         .eq("target_id", action["target_id"]).eq("draft_text", action["draft_text"]))
+    return bool(q.execute().data)
+
+
+def set_outbound_email_labels(message_id: str, labels: list[str]) -> None:
+    client().table("emails").update({"labels": labels}).eq("message_id", message_id).execute()
+
+
 def log_event(step: str, details: dict[str, Any]) -> None:
     client().table("event_log").insert({"step": step, "details": details}).execute()
 

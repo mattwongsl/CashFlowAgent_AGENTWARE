@@ -22,8 +22,14 @@ class DashboardApiTests(unittest.TestCase):
     @patch('dashboard_api.main.repo.forecasts',return_value=[])
     def test_empty_forecast(self, forecast):
         self.assertEqual(self.client.get('/api/forecast?as_of=2026-01-01',headers=self.headers).json()['items'],[])
-    def test_send_disabled(self):
-        self.assertEqual(self.client.post('/api/email-drafts/1/send',headers=self.headers).status_code,404)
+    @patch('dashboard_api.main.outbound_email.send_via_gmail', return_value={'status':'sent','mailpit':'captured'})
+    def test_send_requires_auth_and_allowed_origin(self, send):
+        body={'review_digest':'digest'}
+        self.assertEqual(self.client.post('/api/email-drafts/1/send',json=body).status_code,401)
+        with patch.dict(os.environ, {'BUSINESS_EMAIL':'office@example.com'}):
+            self.assertEqual(self.client.post('/api/email-drafts/1/send',json=body,headers={**self.headers,'Origin':'https://evil.example'}).status_code,403)
+            self.assertEqual(self.client.post('/api/email-drafts/1/send',json=body,headers=self.headers).json()['status'],'sent')
+        send.assert_called_once_with(1,'office@example.com','digest')
     @patch('dashboard_api.main.repo.snapshot',side_effect=RuntimeError('secret database error'))
     def test_errors_do_not_leak(self, snapshot):
         r=self.client.get('/api/dashboard?as_of=2026-01-01',headers=self.headers)
