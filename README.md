@@ -57,6 +57,43 @@ python scripts/drip_email.py            # release the next held-back story email
 
 `SEED_TODAY=2026-12-01 python -m seed.seed --dry-run` reproduces the data for a specific date.
 
+### Run the email filter and extraction
+
+From the project root, activate your virtual environment and install the requirements. Configure
+`SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_DB_URL` and `GEMINI_API_KEY` in `.env`
+(see `.env.example`); optionally set `GEMINI_MODEL`. Apply the current schema if the database has
+not yet been updated: `python -m db.apply_schema`. This applies the full schema file, including
+updates to existing functions and views; review it and confirm the target database first. Applying
+the schema does not require resetting or reseeding.
+
+1. Preview the filter without writes or Gemini calls:
+
+   ```bash
+   python -m scripts.filter_emails
+   ```
+
+   It prints counts and reasons for visible, eligible messages. To choose a Toronto business date,
+   add `--as-of YYYY-MM-DD`; the default is today. Previewing does not mark emails as processed.
+
+2. Run the integrated filter and extraction on a small batch:
+
+   ```bash
+   python -m scripts.process_emails --limit 5
+   ```
+
+   Add `--as-of YYYY-MM-DD` to select a Toronto business date. `--limit` is the maximum number of
+   messages claimed (including messages the filter excludes), not the number of Gemini calls. The
+   command filters first, sends passing email content to Gemini, validates the proposed signals, and
+   writes outcomes to `processed_emails` and validated or unverified observations to `payment_signals`. Gemini usage may
+   incur charges. Run the command again to process additional eligible emails. Messages requiring
+   review are saved as unverified observations; failures can be retried up to the configured attempt limit.
+   Existing `review_required` records are not automatically reprocessed. Unverified linked observations
+   can affect forecasts; those without a matched invoice are ignored by the current forecast engine.
+
+The older `python -m scripts.filter_emails --save-exclusions` command writes exclusions without
+extraction; it is not needed when running the integrated pipeline. Do not use it concurrently with
+extraction workers. See [EMAIL_EXTRACTION.md](EMAIL_EXTRACTION.md) for review, retry and Mailpit details.
+
 ## The story (what the agent will find)
 
 All dates are relative to the day you seed, so the demo always looks fresh. The constants live in

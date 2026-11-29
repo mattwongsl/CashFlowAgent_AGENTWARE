@@ -2,7 +2,7 @@
 import unittest
 from pydantic import ValidationError
 from app.email_pipeline.models import Extraction
-from app.email_pipeline.validation import validate
+from app.email_pipeline.validation import validate, save_observations, resolve_date
 
 
 class ExtractionTests(unittest.TestCase):
@@ -30,6 +30,24 @@ class ExtractionTests(unittest.TestCase):
         signals, review = validate(self.email, Extraction(classification="payment_promise", signals=[changed]), lambda _: self.invoice)
         self.assertTrue(review)
         self.assertEqual(signals, [])
+
+    def test_unverified_signal_is_preserved_without_invented_invoice(self):
+        result = Extraction(classification="payment_promise", signals=[{**self.signal, "invoice_number": "NB-999", "evidence": "invented"}])
+        signals = save_observations(self.email, result, lambda _: self.invoice)
+        self.assertEqual(signals[0]["validation_status"], "unverified")
+        self.assertIsNone(signals[0]["invoice_id"])
+        self.assertIsNone(signals[0]["evidence"])
+
+    def test_named_date_requires_explicit_year(self):
+        self.assertEqual(resolve_date("December 18, 2026", "Pay December 18, 2026", self.email.get("received_at")), "2026-12-18")
+        self.assertIsNone(resolve_date("December 18", "Pay December 18", None))
+
+    def test_other_financial_is_saved_without_a_fabricated_invoice(self):
+        result = Extraction(classification="other_financial", signals=[])
+        signals = save_observations(self.email, result, lambda _: self.invoice)
+        self.assertEqual(signals[0]["type"], "other_financial")
+        self.assertEqual(signals[0]["validation_status"], "unverified")
+        self.assertIsNone(signals[0]["invoice_id"])
 
     def test_invalid_output_is_rejected(self):
         with self.assertRaises(ValidationError):
