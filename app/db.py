@@ -573,6 +573,26 @@ def set_outbound_email_labels(message_id: str, labels: list[str]) -> None:
     client().table("emails").update({"labels": labels}).eq("message_id", message_id).execute()
 
 
+def record_draft_snapshot(action_id: int, fingerprint: str) -> None:
+    log_event("outbound_draft_snapshot", {"action_id": action_id, "fingerprint": fingerprint})
+
+
+def has_draft_snapshot(action_id: int, fingerprint: str) -> bool:
+    rows = (client().table("event_log").select("id").eq("step", "outbound_draft_snapshot")
+            .contains("details", {"action_id": action_id, "fingerprint": fingerprint})
+            .limit(1).execute().data)
+    return bool(rows)
+
+
+def save_generated_draft(action: Row, body: str) -> bool:
+    """Only fill an untouched proposed action; never overwrite a reviewed draft."""
+    rows = (client().table("actions").update({"draft_text": body, "status": "awaiting_approval"})
+            .eq("id", action["id"]).eq("status", "proposed").eq("type", "reminder")
+            .eq("target_type", "invoice").eq("target_id", action["target_id"])
+            .is_("draft_text", "null").execute().data)
+    return bool(rows)
+
+
 def log_event(step: str, details: dict[str, Any]) -> None:
     client().table("event_log").insert({"step": step, "details": details}).execute()
 

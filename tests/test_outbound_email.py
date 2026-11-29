@@ -19,6 +19,7 @@ class MemoryDB:
                                    "target_type": target_type, "target_id": target_id, "status": status, **kw}
         return action_id
     def get_action(self, action_id): return dict(self.actions[action_id])
+    def has_draft_snapshot(self, action_id, fingerprint): return False
     def claim_reminder(self, action):
         current = self.actions[action["id"]]
         if current != action or current["status"] != "awaiting_approval": return False
