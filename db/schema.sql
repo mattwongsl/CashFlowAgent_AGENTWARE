@@ -347,6 +347,13 @@ create table if not exists incidents (
   notes text
 );
 
+-- Operator controls (kill switch). The agent reads it before every step; only operators write it.
+create table if not exists agent_control (
+  key text primary key,              -- 'kill_switch'
+  value jsonb not null,              -- {"on": true, "reason": "...", "by": "...", "at": "..."}
+  updated_at timestamptz default now()
+);
+
 -- ---------------------------------------------------------------- views
 
 -- Per-customer lateness from FULLY PAID invoices (status = 'paid').
@@ -380,7 +387,7 @@ begin
   foreach t in array array['customers','products','purchase_orders','invoices','invoice_lines',
                            'suppliers','bills','bank_transactions','bank_balance','credit_facilities',
                            'emails','sync_state','processed_emails','payment_signals','forecast_runs',
-                           'actions','event_log','seed_meta','incidents']
+                           'actions','event_log','seed_meta','incidents','agent_control']
   loop
     execute format('alter table %I enable row level security', t);
   end loop;

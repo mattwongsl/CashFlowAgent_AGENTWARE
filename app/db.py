@@ -484,6 +484,23 @@ def log_event(step: str, details: dict[str, Any]) -> None:
     client().table("event_log").insert({"step": step, "details": details}).execute()
 
 
+def get_agent_control(key: str) -> Row:
+    """Operator control value (e.g. 'kill_switch'); {} when unset."""
+    rows = client().table("agent_control").select("value").eq("key", key).limit(1).execute().data
+    return (rows[0]["value"] or {}) if rows else {}
+
+
+def set_agent_control(key: str, value: Row) -> None:
+    client().table("agent_control").upsert({"key": key, "value": value,
+                                            "updated_at": datetime.now(timezone.utc).isoformat()},
+                                           on_conflict="key").execute()
+
+
+def get_events(after_id: int = 0, limit: int = 200) -> list[Row]:
+    """event_log rows with id > after_id, oldest first (live monitor / audit replay)."""
+    return (client().table("event_log").select("*").gt("id", after_id).order("id").limit(limit).execute().data or [])
+
+
 # ----------------------------------------------------------------------------- forecast inputs (read-only)
 
 ACCEPTED_SIGNAL_STATUSES = ("validated",)
