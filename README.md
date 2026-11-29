@@ -214,6 +214,18 @@ python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27
 From Python: `run_forecast`, `evaluate_changes`, `rank_fixes` and `size_facility` (see
 **[docs/forecast.md](docs/forecast.md)** for the method, calibration results and agent examples).
 
+## Safety and the Trap Pack
+
+Guardrails, a kill switch, an audit trail and a live monitor, all in code: see
+**[docs/SAFETY.md](docs/SAFETY.md)**. Trap Pack results and traces:
+**[tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)**.
+
+```bash
+python -m scripts.kill_switch on|off|status   # stop every agent run immediately
+python -m scripts.monitor                     # live view of what the agent is doing
+python -m scripts.run_trap_pack               # rerun the Trap Pack through the real pipeline
+```
+
 ## Email pipeline and Mailpit
 
 See [EMAIL_EXTRACTION.md](EMAIL_EXTRACTION.md) for setup, processing, local Mailpit usage, and current limitations.
