@@ -91,6 +91,10 @@ def send_draft(action_id: int, body: SendReminder, request: Request):
 def dashboard(as_of: date = Depends(day)):
     return safe(repo.snapshot, as_of)
 
+@app.get('/api/analyst', dependencies=[Depends(auth)])
+def analyst(as_of: date = Depends(day)):
+    return safe(repo.analyst_case, as_of)
+
 @app.get('/api/{kind}', response_model=Page, dependencies=[Depends(auth)])
 def list_records(kind: str, as_of: date = Depends(day), offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100), q: str = Query('', max_length=100)):
     if kind in ('invoices', 'bills', 'transactions', 'payment-signals'):

@@ -87,17 +87,22 @@ def summarise(inp: ForecastInputs, sim: SimOutput, det: SimOutput | None, *, see
         gaps=G.find_gaps(inp, sim, daily) if needs else [])   # no day can exceed the threshold when p91 doesn't
 
 
-def save_result(result: ForecastResult, trigger: str = "manual") -> int:
-    """forecast_runs row: weekly_summary (unchanged list format) + details (daily rows and gaps, jsonb)."""
-    from app import db
+def forecast_record(result: ForecastResult, trigger: str = "manual") -> dict:
+    """Serialize the forecast for the database and the analyst handoff."""
     weekly = [{k: r[k] for k in ("week", "start", "end", "low_p10", "low_p50", "low_p90", "end_p50",
                                  "p_negative", "expected_inflow", "expected_outflow")} for r in result.weekly]
     details = {"as_of": result.as_of, "p_shortfall_91d": result.p_shortfall_91d, "needs_action": result.needs_action,
                "riskiest_day": result.riskiest_day, "first_risky_day": result.first_risky_day,
                "risk_threshold": result.risk_threshold, "gaps": result.gaps,
                "daily": [{k: v for k, v in r.items() if k != "event_items"} for r in result.daily]}
-    run_id = db.save_forecast_run(trigger, result.n_sims, result.p_shortfall, result.riskiest_week, weekly,
-                                  details=details)
+    return {"trigger": trigger, "n_simulations": result.n_sims, "shortfall_probability": result.p_shortfall,
+            "worst_week": result.riskiest_week, "weekly_summary": weekly, "details": details}
+
+
+def save_result(result: ForecastResult, trigger: str = "manual") -> int:
+    from app import db
+
+    run_id = db.save_forecast_run(**forecast_record(result, trigger))
     db.log_event("forecast", {"run_id": run_id, "as_of": result.as_of, "p_shortfall": result.p_shortfall,
                               "riskiest_week": result.riskiest_week, "riskiest_day": (result.riskiest_day or {}).get("date"),
                               "needs_action": result.needs_action, "n_gaps": len(result.gaps),

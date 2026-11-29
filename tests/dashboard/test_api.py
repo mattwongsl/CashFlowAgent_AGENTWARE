@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import date
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from dashboard_api.main import app
@@ -12,6 +13,16 @@ class DashboardApiTests(unittest.TestCase):
     def test_authentication_and_invalid_date(self):
         self.assertEqual(self.client.get('/api/dashboard').status_code,401)
         self.assertEqual(self.client.get('/api/dashboard?as_of=bad',headers=self.headers).status_code,422)
+    @patch('dashboard_api.main.repo.analyst_case')
+    def test_analyst_endpoint_is_authenticated_and_selects_the_business_date(self, analyst_case):
+        saved = {'as_of': '2026-01-01', 'report': {'status': 'act'}, 'plan_state': None}
+        analyst_case.return_value = saved
+        url = '/api/analyst?as_of=2026-01-01'
+        self.assertEqual(self.client.get(url).status_code, 401)
+        response = self.client.get(url, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), saved)
+        analyst_case.assert_called_once_with(date(2026, 1, 1))
     @patch('dashboard_api.main.repo.snapshot')
     def test_dashboard_and_invoice_pagination(self, snapshot):
         snapshot.return_value={'as_of':'2026-01-01','balance':None,'receivables':30,'payables':0,'invoices':[{'invoice_number':'NB-1'},{'invoice_number':'NB-2'}],'bills':[],'transactions':[],'signals':[]}

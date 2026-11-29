@@ -77,14 +77,16 @@ def build_bills(cfg: ForecastConfig, as_of: date, horizon_days: int, snapshot: R
         if pay > end:
             continue
         cat = b["category"]
+        installment_id = b.get("installment_id")
+        key = f"bill:{b['id']}" if installment_id is None else f"bill:{b['id']}:installment:{installment_id}"
         noisy = (not cfg.zero_variance and cat in cfg.variable_categories
                  and b.get("bill_date") and _d(b["bill_date"]) > as_of)
         bills.append(BillItem(
-            key=f"bill:{b['id']}", bill_id=b["id"], category=cat, description=b.get("description"),
+            key=key, bill_id=b["id"], category=cat, description=b.get("description"),
             supplier_name=b.get("supplier_name"), amount=float(b["amount"]), day=(pay - as_of).days,
             due_day=(_d(b["due_date"]) - as_of).days, is_movable=bool(b.get("is_movable", True)),
             is_recurring=bool(b.get("is_recurring", False)),
-            cv=cv.get(_stream_key(b), cfg.variable_cv_default) if noisy else 0.0))
+            cv=cv.get(_stream_key(b), cfg.variable_cv_default) if noisy else 0.0, installment_id=installment_id))
 
     if cfg.project_recurring:
         streams: dict[tuple, list[Row]] = {}

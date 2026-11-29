@@ -83,6 +83,7 @@ class BillItem:
     cv: float = 0.0                  # relative amount noise (0 = known amount)
     source: str = "bill"             # bill | projected | custom
     notes: list[str] = field(default_factory=list)
+    installment_id: int | None = None
 
 
 @dataclass
