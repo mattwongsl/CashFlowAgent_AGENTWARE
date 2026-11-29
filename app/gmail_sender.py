@@ -7,8 +7,11 @@ import requests
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
-SCOPES = ["openid", "https://www.googleapis.com/auth/gmail.send",
-          "https://www.googleapis.com/auth/userinfo.email"]
+SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/userinfo.email",
+]
 
 
 def token_path():
