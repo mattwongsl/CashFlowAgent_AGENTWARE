@@ -522,15 +522,15 @@ def log_event(step: str, details: dict[str, Any]) -> None:
 
 # ----------------------------------------------------------------------------- forecast inputs (read-only)
 
-ACCEPTED_SIGNAL_STATUSES = ("validated",)
+ACCEPTED_SIGNAL_STATUSES = ("validated", "unverified")
 
 
 def get_payment_signals(as_of: date | str | None = None, *,
                         statuses: tuple[str, ...] = ACCEPTED_SIGNAL_STATUSES) -> list[Row]:
     """Accepted payment signals (promise / delay / extension / dispute / remittance), oldest first.
 
-    Only rows whose validation_status is in `statuses` (default: 'validated', i.e. passed the
-    email validator; 'legacy' and review cases are excluded). With `as_of`, only signals created
+    Only rows whose validation_status is in `statuses` (default: validated and unverified;
+    legacy records are excluded). Unverified model proposals may affect forecasts. With `as_of`, only signals created
     by the end of that Toronto day. Each row gets invoice_number and an `amount` key (None while
     the table has no amount column), so callers don't break when that column is added.
     """
