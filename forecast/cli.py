@@ -1,6 +1,7 @@
 """Command line for the forecast engine.
 
     python -m forecast.cli run      --as-of 2026-11-26 [--n 5000] [--seed 42] [--no-future-sales] [--save] [--charts] [--json out/forecast.json]
+    python -m forecast.cli daily    --as-of 2026-11-26          (all 91 days)
     python -m forecast.cli fixes    --as-of 2026-11-26 [--target 0.05] [--charts]
     python -m forecast.cli facility --as-of 2026-11-26 --kind overdraft|invoice_finance
     python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27 [--step 7]
@@ -11,6 +12,8 @@ Signals not (yet) accepted by the email pipeline can be added for demos with --s
     --signal remittance:NB-24216:2026-11-26@2026-11-25
     --signal dispute:NB-24218:934.28@2026-11-16          (disputed amount)
     --signal terms:13:75@2026-11-20                      (customer_id:terms_days)
+    --signal insolvency:5@2026-11-28   --signal lost:1@2026-11-28          (customer_id)
+    --signal price:raw_materials:0.12:2026-12-01@2026-11-28              (category:pct:effective date)
 Each one only counts from its created date on, so `replay` shows it arriving.
 """
 from __future__ import annotations
@@ -33,6 +36,13 @@ def parse_signal(text: str) -> dict:
     sig = {"type": kind, "created_at": created or None, "source": "cli"}
     if kind == "terms":
         sig.update(customer_id=int(parts[1]), terms_days=int(parts[2]))
+    elif kind in ("insolvency", "lost", "customer_lost"):
+        sig.update(type="insolvency" if kind == "insolvency" else "customer_lost", customer_id=int(parts[1]))
+        if len(parts) > 2 and parts[2]:
+            sig["effective_date"] = parts[2]
+    elif kind in ("price", "price_change"):
+        sig.update(type="price_change", category=parts[1], pct=float(parts[2]),
+                   effective_date=parts[3] if len(parts) > 3 and parts[3] else None)
     else:
         sig["invoice_number"] = parts[1].upper()
         if len(parts) > 2 and parts[2]:
@@ -43,6 +53,18 @@ def parse_signal(text: str) -> dict:
         if len(parts) > 3 and parts[3]:
             sig["amount"] = float(parts[3])
     return sig
+
+
+def oracle_signals(as_of) -> list[dict]:
+    """Expected signals of injected incidents, dated the day each arrived (ground truth: demo/test only)."""
+    from app import db
+    out = []
+    for inc in db.get_incident_ground_truth(as_of):
+        for s in inc.get("expected_signals") or []:
+            out.append({**s, "created_at": inc["as_of"], "source": f"oracle:{inc['id']}"})
+    if out:
+        print(f"[oracle] {len(out)} signal(s) from {len({s['source'] for s in out})} injected incident(s) — ground truth, demo only")
+    return out
 
 
 def money(x) -> str:
@@ -62,8 +84,13 @@ def print_forecast(r) -> None:
               f"{money(w['low_p90']):>10} {money(w['end_p50']):>10} {money(w['expected_inflow']):>10} "
               f"{money(w['expected_outflow']):>10} {w['p_shortfall']:>6.0%}{flag}")
     g = r.gap
-    print(f"\nP(shortfall in {r.horizon_weeks} weeks) = {r.p_shortfall:.1%}   riskiest week = {r.riskiest_week}   "
-          f"first week above {DEFAULT.risk_week_threshold:.0%} = {r.first_risky_week}")
+    rd, fd = r.riskiest_day or {}, r.first_risky_day or {}
+    print(f"\nP(below zero on any of the {7 * r.horizon_weeks} days) = {r.p_shortfall_91d:.1%}   "
+          f"threshold {r.risk_threshold:.0%} -> {'ACT' if r.needs_action else 'MONITOR (next check: ' + r.next_check + ')'}")
+    print(f"riskiest day = {rd.get('date')} ({rd.get('p_shortfall', 0):.0%})   first risky day = {fd.get('date')}   "
+          f"riskiest week = {r.riskiest_week}   first week above {DEFAULT.risk_week_threshold:.0%} = {r.first_risky_week}")
+    print_gaps(r)
+    print_days(sorted(r.daily, key=lambda d: (-d["p_shortfall"], d["p50"]))[:10], "top 10 riskiest days")
     if g.get("depth_p50") is not None:
         print(f"gap if it happens: deepest p50 {money(g['depth_p50'])} / p90 {money(g['depth_p90'])}; "
               f"days below zero p50 {g['days_below_p50']:.0f} / p90 {g['days_below_p90']:.0f}; "
@@ -89,18 +116,54 @@ def print_forecast(r) -> None:
     print("\n" + r.summary_text())
 
 
-def print_fixes(evals) -> None:
-    print(f"\n{'':2}{'fix':<78} {'P before':>8} {'P after':>8} {'removed':>8} {'avg gap -':>10} {'cost':>9} {'$/pt':>8}  approval")
-    for e in evals:
-        tag = "★" if e.is_plan else ("·" if e.free else "$")
-        cpp = money(e.cost_per_pp) if e.cost_per_pp is not None else "—"
-        print(f"{tag} {e.label[:78]:<78} {e.p_shortfall_before:>8.1%} {e.p_shortfall_after:>8.1%} "
-              f"{e.risk_removed * 100:>7.1f}p {money(e.gap_reduction):>10} {money(e.expected_cost):>9} {cpp:>8}  "
-              f"{'yes' if e.needs_approval else 'auto'}")
+def print_gaps(r) -> None:
+    if not r.gaps:
+        print("\nno cash gaps (no day above the threshold)")
+        return
+    print(f"\n{'gap':<6} {'dates':<25} {'days':>4} {'risk':>5} {'peak day':<11} {'low p50':>10} {'low 1-in-10':>11} "
+          f"{'days<0 p50/p90':>14}")
+    for g in r.gaps:
+        print(f"{g['id']:<6} {g['start']} → {g['end']:<11} {g['length_days']:>4} {g['p_negative']:>5.0%} {g['peak_day']:<11} "
+              f"{money(g['lowest_p50']):>10} {money(g['lowest_p90']):>11} "
+              f"{(g['days_below_p50'] or 0):>7.0f}/{(g['days_below_p90'] or 0):<6.0f}")
+        print(f"       {g['description']}")
+        for c in g["causes"][:5]:
+            if c["type"] == "outflow":
+                what = f"OUT {c['label']:<22} {money(c['amount']):>9} on {c['date']}" + (" movable" if c["is_movable"] else "")
+            else:
+                what = (f"IN  {(c['customer'] or '')[:18]:<18} {c['invoice_number']:<9} {money(c['amount']):>9} due {c['due_date']}"
+                        f" P(before gap) {c['p_paid_before_gap']:.0%}")
+            print(f"         - {what:<78} -{c['contribution'] * 100:.1f} pts, avg shortfall -{money(c['shortfall_reduction'])}")
+
+
+def print_days(days, title="days") -> None:
+    print(f"\n{title}:")
+    print(f"  {'date':<11}{'':4}{'p10':>10} {'p50':>10} {'p90':>10} {'P(<0)':>6} {'in':>9} {'out':>9}  events")
+    for d in days:
+        print(f"  {d['date']:<11}{d['weekday']:<4}{money(d['p10']):>10} {money(d['p50']):>10} {money(d['p90']):>10} "
+              f"{d['p_shortfall']:>6.0%} {money(d['expected_inflow']):>9} {money(d['expected_outflow']):>9}  "
+              f"{'; '.join(d['events'])[:90]}")
+
+
+def print_fixes(evals, top: int = 25) -> None:
+    print(f"\n{'#':>3} {'':2}{'fix':<70} {'risk after':>10} {'avg gap':>9} {'days<0':>6} {'cost':>8}  approval  touches")
+    for e in evals[:top]:
+        tag = "★" if e.is_plan else ("=" if e.is_baseline else ("·" if e.free else "$"))
+        t = e.touches or {}
+        ids = ",".join([f"inv{i}" for i in t.get("invoice_ids", [])] + [f"bill{b}" for b in t.get("bill_ids", [])])
+        print(f"{e.rank or '':>3} {tag} {e.label[:70]:<70} {e.p_shortfall_91d_after:>10.1%} {money(e.expected_gap_after):>9} "
+              f"{e.expected_days_below_after:>6.1f} {money(e.expected_cost):>8}  {'yes' if e.needs_approval else 'auto':<8}  {ids[:40]}")
+        if e.is_plan or e.is_baseline:
+            for g in e.gaps:
+                print(f"      {g['id']} {g['start']}→{g['end']}: risk {g['before']['p_negative']:.0%} → {g['after']['p_negative']:.0%}, "
+                      f"depth below the line p50 {money(g['before']['depth_p50'])} → {money(g['after']['depth_p50'])}, "
+                      f"days<0 p50 {g['before']['days_below_p50'] or 0:.0f} → {g['after']['days_below_p50'] or 0:.0f}"
+                      + ("  (closed)" if g["closed"] else ""))
         if e.is_plan:
             for s in e.notes:
                 print(f"      - {s}")
-            print(f"      meets target: {e.meets_target}; gap p50 {money(e.gap_p50_before)} → {money(e.gap_p50_after)}")
+    if len(evals) > top:
+        print(f"  … {len(evals) - top} more rows (use --json for all)")
 
 
 def main(argv=None) -> None:
@@ -114,6 +177,9 @@ def main(argv=None) -> None:
         p.add_argument("--n", type=int, default=None)
         p.add_argument("--seed", type=int, default=42)
         p.add_argument("--signal", action="append", default=[], help="extra signal (see top)")
+        p.add_argument("--oracle", action="store_true",
+                       help="DEMO/TEST ONLY: add the signals a perfect email reader would extract from injected "
+                            "incidents (reads ground truth; the agent never does this)")
         p.add_argument("--no-purchases", action="store_true",
                        help="don't estimate future material purchases (bills already received only; optimistic)")
 
@@ -123,9 +189,12 @@ def main(argv=None) -> None:
     p.add_argument("--charts", action="store_true")
     p.add_argument("--json", default=None)
     p.add_argument("--buffer", type=float, default=0.0)
+    p = sub.add_parser("daily"); common(p)
+    p.add_argument("--json", default=None)
     p = sub.add_parser("fixes"); common(p)
     p.add_argument("--target", type=float, default=None)
     p.add_argument("--charts", action="store_true")
+    p.add_argument("--json", default=None)
     p = sub.add_parser("facility"); common(p)
     p.add_argument("--kind", choices=("overdraft", "invoice_finance"), default="overdraft")
     p.add_argument("--target", type=float, default=None)
@@ -139,6 +208,8 @@ def main(argv=None) -> None:
     p.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
     a = ap.parse_args(argv)
     signals = [parse_signal(s) for s in a.signal]
+    if getattr(a, "oracle", False):
+        signals += oracle_signals(getattr(a, "as_of", None) or getattr(a, "end", None))
     cfg = DEFAULT.replace(estimate_purchases=not a.no_purchases)
 
     if a.cmd == "run":
@@ -147,23 +218,27 @@ def main(argv=None) -> None:
         print_forecast(r)
         if a.save:
             print(f"saved forecast_runs.id = {r.run_id}")
-        if a.json:
-            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-            Path(a.json).write_text(json.dumps(r.to_dict(), indent=1, default=str))
-            print(f"wrote {a.json}")
+        _dump(r.to_dict(), a.json)
         if a.charts:
-            for path in (charts.fan_chart(r), charts.shortfall_bars(r), charts.drivers_chart(r)):
+            for path in (charts.fan_chart(r), charts.daily_risk_chart(r), charts.shortfall_bars(r),
+                         charts.drivers_chart(r)):
                 print(f"chart: {path}")
+    elif a.cmd == "daily":
+        r = api.run_forecast(a.as_of, n=a.n, seed=a.seed, extra_signals=signals, config=cfg)
+        print(f"as of {r.as_of}: P(below zero on any day) {r.p_shortfall_91d:.1%}; "
+              f"{'ACT' if r.needs_action else 'MONITOR'}; {len(r.gaps)} gap(s)")
+        print_days(r.daily, f"all {len(r.daily)} days")
+        print_gaps(r)
+        _dump(r.to_dict(), a.json)
     elif a.cmd == "fixes":
         inp = build_inputs(a.as_of, extra_signals=signals, config=cfg)
         evals = api.rank_fixes(inputs=inp, n=a.n, seed=a.seed, target=a.target)
         print_fixes(evals)
+        _dump([e.to_dict() for e in evals], a.json)
         if a.charts:
-            from forecast.changes import Lever  # noqa: F401
-            plan = evals[0]
+            plan = next(e for e in evals if e.is_plan)
             before = api.run_forecast(inputs=inp, n=a.n, seed=a.seed)
-            levers = _levers_from(plan, inp)
-            after = api.run_forecast(inputs=inp, n=a.n, seed=a.seed, changes=levers)
+            after = api.run_forecast(inputs=inp, n=a.n, seed=a.seed, changes=_levers_from(plan, inp))
             print(f"chart: {charts.before_after(before, after)}")
     elif a.cmd == "facility":
         print(json.dumps(api.size_facility(a.as_of, a.kind, a.target, n=a.n, seed=a.seed, extra_signals=signals,
@@ -197,6 +272,13 @@ def main(argv=None) -> None:
                   f"{money(r.weekly[-1]['end_p50']):>10}{delta}")
             prev = r.p_shortfall
             d += timedelta(days=1)
+
+
+def _dump(obj, path) -> None:
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(obj, indent=1, default=str))
+        print(f"wrote {path}")
 
 
 def _levers_from(plan, inputs):

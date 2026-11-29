@@ -42,38 +42,45 @@ class ForecastResult:
     outflow_drivers: list[Row]         # bills whose size drives the risk
     spare_cash: Row                    # safe-to-spend amounts
     deterministic: list[Row]           # median path, weekly end + low
-    daily: Row                         # daily p5/p25/p50/p75/p95 + deterministic (for charts)
+    daily_bands: Row                   # chart data: daily p5/p25/p50/p75/p95 lists + deterministic path + markers
     lateness: list[Row]                # per-customer model description
     signals_applied: list[Row]
     warnings: list[str]
     target: float
     run_id: int | None = None
+    # ---- daily risk (primary output since mc-1.1) ----
+    daily: list[Row] = field(default_factory=list)   # one row per day 1..91: bands, P(negative), flows, events
+    p_shortfall_91d: float = 0.0       # P(below the line on ANY day of the horizon) (= p_shortfall)
+    p_negative_91d: float = 0.0        # P(below zero on any day), ignoring any overdraft
+    riskiest_day: Row | None = None    # {"date", "day", "p_negative", "p50"}
+    first_risky_day: Row | None = None # first day with P(below the line) > risk_threshold
+    risk_threshold: float = 0.10
+    needs_action: bool = False         # p_shortfall_91d > risk_threshold
+    action: str = "monitor"            # "act" | "monitor"
+    next_check: str = "next material change (new invoice, bill, bank transaction or email) or the daily run"
+    gaps: list[Row] = field(default_factory=list)    # risky stretches with depth, duration and causes
 
     def to_dict(self) -> Row:
         return asdict(self)
 
     def summary_text(self) -> str:
         """Plain-English key numbers for the LLM that writes the owner note (it rephrases, never invents)."""
-        w = {r["week"]: r for r in self.weekly}
-        lines = [f"Forecast as of {self.as_of} ({self.n_sims:,} simulated futures, 13 weeks; "
+        lines = [f"Forecast as of {self.as_of} ({self.n_sims:,} simulated futures, next {7 * self.horizon_weeks} days; "
                  f"starting balance {_money(self.start_balance)}).",
-                 f"Chance of running out of cash in the next {self.horizon_weeks} weeks: {self.p_shortfall:.0%}."]
-        if self.riskiest_week:
-            r = w[self.riskiest_week]
-            lines.append(f"Riskiest week: week {self.riskiest_week} ({r['start']} to {r['end']}), "
-                         f"{r['p_negative']:.0%} chance the balance goes below zero; median lowest balance that week "
-                         f"{_money(r['low_p50'])}, 1-in-10 bad case {_money(r['low_p10'])}.")
-        if self.p_shortfall > 0 and self.gap.get("depth_p50") is not None:
-            lines.append(f"If a shortfall happens, the median deepest point is {_money(-self.gap['depth_p50'])} "
-                         f"(1-in-10: {_money(-self.gap['depth_p90'])}), below zero for about "
-                         f"{self.gap['days_below_p50']:.0f} days, first on {self.gap['first_negative_date_p50']}.")
+                 f"Chance the balance goes below zero on at least one day: {self.p_shortfall_91d:.0%} "
+                 f"(action threshold {self.risk_threshold:.0%})."]
+        if not self.needs_action:
+            lines.append(f"No action needed: monitor until the {self.next_check}.")
+        for g in self.gaps[:3]:
+            lines.append(f"Cash gap {g['start']} to {g['end']} ({g['length_days']} day{'s' if g['length_days'] != 1 else ''}): {g['p_negative']:.0%} chance "
+                         f"of going below zero, worst on {g['peak_day']}; if it happens the lowest balance is about "
+                         f"{_money(g['lowest_p50'])} (1-in-10: {_money(g['lowest_p90'])}) for about "
+                         f"{g['days_below_p50'] or 0:.0f} days. Why: {g['description']}")
+            top = [c for c in g["causes"]][:3]
+            if top:
+                lines.append("Top causes: " + "; ".join(_cause_text(c) for c in top) + ".")
+        if self.p_shortfall > 0 and self.facility_needed:
             lines.append(f"A credit line of about {_money(self.facility_needed)} would keep the risk under {self.target:.0%}.")
-        if self.drivers:
-            d = self.drivers[0]
-            lines.append(f"Biggest single driver: {d['customer']} invoice {d['invoice_number']} "
-                         f"({_money(d['amount'])}, due {d['due_date']}, expected {d['expected_pay_date']}); "
-                         f"if it were paid on its due date the risk would drop by {d['risk_reduction'] * 100:.1f} points "
-                         f"and the average shortfall by {_money(d['expected_gap_reduction'])}.")
         sc = self.spare_cash
         if sc.get("best_amount", 0) > 0:
             lines.append(f"Spare cash: about {_money(sc['best_amount'])} could be spent on {sc['best_date']} "
@@ -81,6 +88,15 @@ class ForecastResult:
         else:
             lines.append("No spare cash is safe to spend in this horizon at the current risk target.")
         return " ".join(lines)
+
+
+def _cause_text(c: Row) -> str:
+    if c["type"] == "outflow":
+        move = " (movable)" if c.get("is_movable") else ""
+        return f"{c['label']} {_money(c['amount'])} on {c['date']}{move}"
+    late = c.get("typical_days_late")
+    return (f"{c['customer']} {c['invoice_number']} {_money(c['amount'])} due {c['due_date']}, "
+            f"{c['p_paid_before_gap']:.0%} chance it arrives before the gap" + (f" (usually ~{late:.0f} days late)" if late else ""))
 
 
 @dataclass
@@ -109,6 +125,16 @@ class ChangeEvaluation:
     expected_gap_after: float = 0.0
     gap_reduction: float = 0.0
     steps: list[Row] = field(default_factory=list)
+    # ---- daily / per-gap view (mc-1.1) ----
+    rank: int | None = None
+    is_baseline: bool = False          # the "do nothing" row
+    p_shortfall_91d_before: float = 0.0
+    p_shortfall_91d_after: float = 0.0
+    expected_days_below_before: float = 0.0   # average days below the line over 91 days (all futures)
+    expected_days_below_after: float = 0.0
+    gaps: list[Row] = field(default_factory=list)   # per baseline gap: id, dates, before/after risk, depth, duration
+    touches: Row = field(default_factory=dict)      # {"invoice_ids": [...], "bill_ids": [...]} for execution
+    expected_effect: str = ""                       # one line: what it does to the 91-day risk and each gap
 
     def to_dict(self) -> Row:
         return asdict(self)

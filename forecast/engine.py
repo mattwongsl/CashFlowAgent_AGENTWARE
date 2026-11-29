@@ -72,6 +72,14 @@ def _purchase_bill_day(cfg, issue_day, u):
     return issue_day - np.round(hi + u * (lo - hi)).astype(int)
 
 
+def _price_factor(inputs, bill_day):
+    """Supplier price changes: multiply purchases billed on/after each step's day by its factor."""
+    f = np.ones(np.shape(bill_day))
+    for day, factor in inputs.purchase_price_steps:
+        f = f * np.where(bill_day >= day, factor, 1.0)
+    return f
+
+
 def _shock(inputs: ForecastInputs, n: int, seed: int, deterministic: bool) -> np.ndarray:
     cfg = inputs.config
     if deterministic or cfg.zero_variance:
@@ -157,7 +165,7 @@ def simulate(inputs: ForecastInputs, n: int = 5000, seed: int = 42, *, determini
             bill_day = _purchase_bill_day(cfg, inv.issued_day, u_lead)
             buy = bill_day > 0                                # bill_day <= 0: already in upcoming_bills
             add(np.where(buy, bill_day + inputs.purchase_pay_offset, NEVER),
-                np.where(buy, -pamt * np.maximum(0.0, 1 + pcv * z_purchase), 0.0))
+                np.where(buy, -pamt * np.maximum(0.0, 1 + pcv * z_purchase) * _price_factor(inputs, bill_day), 0.0))
 
     # ------------------------------------------------------------------ bills
     for b in inputs.bills:
@@ -201,7 +209,8 @@ def simulate(inputs: ForecastInputs, n: int = 5000, seed: int = 42, *, determini
                 bill_day = _purchase_bill_day(cfg, issue, r.random((n, K)))
                 buy = valid & (bill_day > 0)          # bill_day <= 0: already in upcoming_bills
                 pday = bill_day + inputs.purchase_pay_offset
-                pamt = inputs.purchase_ratio * size * np.maximum(0.0, 1 + cfg.purchase_noise_cv * zp)
+                pamt = (inputs.purchase_ratio * size * np.maximum(0.0, 1 + cfg.purchase_noise_cv * zp)
+                        * _price_factor(inputs, bill_day))
                 add(np.where(buy, pday, NEVER), np.where(buy, -pamt, 0.0))
 
     # ------------------------------------------------------------------ scatter + cumulative sum

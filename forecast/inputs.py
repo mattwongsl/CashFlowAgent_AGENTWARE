@@ -126,6 +126,7 @@ class ForecastInputs:
     overdraft_rate: float = 0.0
     overdraft_fee: float = 0.0
     custom_flows: list[tuple[int, float, str]] = field(default_factory=list)
+    purchase_price_steps: list[tuple[int, float]] = field(default_factory=list)  # (from day, factor): supplier price changes
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -222,7 +223,7 @@ def apply_signals(inputs: ForecastInputs, signals: list[Row]) -> None:
     latest: dict[str, Row] = {}
     for s in signals:
         t = (s.get("type") or "").lower()
-        if t == "terms":
+        if t in CUSTOMER_LEVEL:
             continue
         inv = by_id.get(s.get("invoice_id")) or by_number.get(s.get("invoice_number"))
         if inv is None:
@@ -271,6 +272,59 @@ def apply_signals(inputs: ForecastInputs, signals: list[Row]) -> None:
             inputs.warnings.append(f"signal type {t!r} not modelled")
             continue
         inputs.signals_applied.append(applied)
+
+
+CUSTOMER_LEVEL = ("terms", "customer_lost", "insolvency", "price_change")
+
+
+def apply_entity_signals(inputs: ForecastInputs, signals: list[Row]) -> None:
+    """Customer / supplier-level news (the latest per customer wins):
+
+    * insolvency (customer_id | invoice_number): open invoices of that customer probably never arrive in
+      the horizon (nonpay = insolvency_nonpay), its order-book orders are dropped, no new orders;
+    * customer_lost: no new orders from that customer; confirmed order-book orders still ship
+      (lost_customer_keeps_order_book) unless dated after `effective_date`;
+    * price_change (category / supplier, pct, effective_date): estimated material purchases billed on or
+      after that date cost (1 + pct) more.
+    """
+    cfg = inputs.config
+    by_number = {i.invoice_number: i for i in inputs.invoices if i.invoice_number}
+    for s in signals:
+        t = (s.get("type") or "").lower()
+        if t not in ("customer_lost", "insolvency", "price_change"):
+            continue
+        eff = s.get("effective_date") or s.get("promised_date")
+        eff_day = max(1, (_d(eff) - inputs.as_of).days) if eff else None
+        if t == "price_change":
+            pct = float(s.get("pct") or 0)
+            inputs.purchase_price_steps.append((eff_day or 1, 1 + pct))
+            inputs.signals_applied.append({"type": t, "pct": pct, "from_day": eff_day,
+                                           "category": s.get("category"), "supplier": s.get("supplier")})
+            continue
+        cid = s.get("customer_id")
+        if cid is None and s.get("invoice_number") in by_number:
+            cid = by_number[s["invoice_number"]].customer_id
+        if cid is None:
+            inputs.warnings.append(f"{t} signal without a known customer ignored")
+            continue
+        cid = int(cid)
+        inputs.sales = [m for m in inputs.sales if m.customer_id != cid]
+        dropped = 0
+        for inv in inputs.invoices:
+            if inv.customer_id != cid:
+                continue
+            if t == "insolvency":
+                if inv.kind == "order_book":
+                    inv.amount, inv.purchase = 0.0, None
+                    dropped += 1
+                elif inv.forced_day is None:
+                    inv.nonpay_prob = max(inv.nonpay_prob, cfg.insolvency_nonpay)
+                    inv.notes.append("customer insolvency: probably not paid in the horizon")
+            elif inv.kind == "order_book" and (not cfg.lost_customer_keeps_order_book
+                                               or (eff_day is not None and inv.issued_day >= eff_day)):
+                inv.amount, inv.purchase = 0.0, None
+                dropped += 1
+        inputs.signals_applied.append({"type": t, "customer_id": cid, "orders_dropped": dropped})
 
 
 def _terms_overrides(signals: list[Row]) -> dict[int, int]:
@@ -384,6 +438,7 @@ def build_inputs(as_of: date | str, *, horizon_weeks: int | None = None, snapsho
     if bal.get("date") and _d(bal["date"]) < as_of:
         inputs.warnings.append(f"latest bank balance is from {bal['date']} (no bank data after that)")
     apply_signals(inputs, signals)
+    apply_entity_signals(inputs, signals)
     for cid, t in terms_override.items():
         inputs.signals_applied.append({"customer_id": cid, "type": "terms", "terms_days": t})
     return inputs

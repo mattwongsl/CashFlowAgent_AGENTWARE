@@ -53,6 +53,7 @@ python -m db.apply_schema            # only if schema.sql changed
 python -m seed.seed --reset          # only if seed/scenario changed
 python -m db.reset --agent-only --yes
 python scripts/drip_email.py         # release a held-back story email
+python -m scripts.inject_incidents --scenario demo   # healthy mode: inject the demo problems
 ```
 
 ## `app/db.py` is the contract between us

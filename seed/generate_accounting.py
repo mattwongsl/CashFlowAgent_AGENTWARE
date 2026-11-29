@@ -352,6 +352,8 @@ def plan_bills(rng: random.Random, suppliers: list[Row]) -> list[Row]:
     bills.append(_bill("maintenance", dip["amount"], dd - timedelta(days=30), dd, supplier=sup[dip["supplier"]],
                        description=dip["description"], bank=cfg[dip["supplier"]]["bank"], kind="dip"))
 
+    if S.MODE != "story":                         # healthy baseline: no engineered gap bills
+        return _settle_bills(rng, bills)
     g = S.GAP_LINERBOARD
     gdue = prev_weekday(anchor + ONE)
     bills.append(_bill("raw_materials", 0.0, day(-3), gdue, supplier=sup[g["supplier"]],
@@ -389,6 +391,7 @@ def _supplier_desc(rng: random.Random, c: dict[str, Any]) -> str:
 
 def _settle_bills(rng: random.Random, bills: list[Row]) -> list[Row]:
     """Set scheduled/paid dates and drop bills outside the window / not yet received."""
+    habit = random.Random(S.SEED + 3)              # separate stream: story mode stays byte-identical
     out = []
     for b in bills:
         if b["scheduled_pay_date"] is None:
@@ -397,6 +400,10 @@ def _settle_bills(rng: random.Random, bills: list[Row]) -> list[Row]:
             sched = prev_weekday(b["due_date"])
             if b["due_date"] <= S.TODAY and b["is_movable"] and rng.random() < 0.2:
                 sched = prev_weekday(sched - timedelta(days=rng.randint(1, 3)))
+            elif (S.MODE != "story" and b["is_movable"] and b["due_date"] > S.TODAY and b["bill_date"] <= S.TODAY
+                  and habit.random() < S.EARLY_PAY_HABIT["share"]):
+                early = prev_weekday(sched - timedelta(days=habit.randint(*S.EARLY_PAY_HABIT["days_early"])))
+                sched = max(early, next_weekday(S.TODAY + ONE)) if early > S.TODAY else sched
             b["scheduled_pay_date"] = sched
         b["paid_date"] = b["scheduled_pay_date"] if b["scheduled_pay_date"] <= S.TODAY else None
         if b["paid_date"] and b["paid_date"] < day(-S.HISTORY_DAYS):
@@ -576,6 +583,18 @@ def calibrate_history(plans: list[Row], products: list[Row], bills: list[Row],
                 if not (S.HISTORY_MIN_BALANCE_RANGE[0] <= low <= S.HISTORY_MIN_BALANCE_RANGE[1]):
                     continue
                 stretched_unpaid = sum(1 for v in sim["paid"].values() if v is None)
+                if S.OPERATING_MARGIN_TARGET is not None:          # healthy: profitable, steady
+                    margin = _operating_margin(plans, opening, path, sim)
+                    score = (abs(margin - S.OPERATING_MARGIN_TARGET) * 400
+                             + abs(today_bal - S.TARGET_TODAY_BALANCE) / 4000
+                             + abs(low - S.HISTORY_MIN_BALANCE_TARGET) / 8000
+                             + abs(opening - S.OPENING_BALANCE_TARGET) / 40000
+                             + (final[1] if final else 0) / 40000
+                             + 3 * stretched_unpaid + 50 * len(sim["loans"]))
+                    has_loans = bool(sim["loans"])
+                    if has_loans not in best or score < best[has_loans][0]:
+                        best[has_loans] = (score, scale, opening, ceiling)
+                    continue
                 score = (abs(today_bal - S.TARGET_TODAY_BALANCE) / 1000
                          + abs(low - S.HISTORY_MIN_BALANCE_TARGET) / 2000
                          + abs(opening - S.OPENING_BALANCE_TARGET) / 20000
@@ -603,6 +622,14 @@ def calibrate_history(plans: list[Row], products: list[Row], bills: list[Row],
     rows += [{"date": start + timedelta(days=k), "amount": a, "description": S.OWNER_LOAN["bank"]}
              for k, a in sim["loans"]]
     return scale, opening, rows
+
+
+def _operating_margin(plans: list[Row], opening: float, path: list[float], sim: dict) -> float:
+    """Cash generated over the history year before owner dividends/loans, as a share of sales received."""
+    start = day(-S.HISTORY_DAYS)
+    revenue = sum(p.get("amount_paid") or 0.0 for p in plans if p["paid_date"] and start <= p["paid_date"] <= S.TODAY)
+    net = path[-1] - opening + sum(a for _, a in sim["draws"]) - sum(a for _, a in sim["loans"])
+    return net / revenue if revenue else 0.0
 
 
 # ----------------------------------------------------------------------------- gap tuning
@@ -800,7 +827,10 @@ def _attempt() -> dict[str, Any]:
     scale, opening, draws = calibrate_history(plans, products, bills, misc)
     misc = sorted(misc + draws, key=lambda t: t["date"])
     today_balance = opening + sum(daily_net(plans, bills, misc))
-    chosen = tune_gap(plans, products, bills, scale, today_balance)
+    if S.MODE == "story":
+        chosen = tune_gap(plans, products, bills, scale, today_balance)
+    else:
+        chosen = healthy_projection(plans, products, bills, scale, today_balance)
 
     rows = finalise(plans, bills, misc, customers, opening, random.Random(S.SEED + 1))
     final_balance = rows["bank_balance"][-1]["balance"]
@@ -813,11 +843,41 @@ def _attempt() -> dict[str, Any]:
         "meta": {"revenue_scale": round(scale, 4), "opening_balance": round(opening, 2),
                  "owner_draws": [(t["date"], -t["amount"]) for t in draws],
                  "today_balance": round(today_balance, 2), "history_low": lows,
-                 "gap_anchor": S.gap_anchor(), "gap_anchor_days": S.ACTIVE_GAP_ANCHOR["days"],
-                 "knobs": {k: chosen[k] for k in ("open_factor", "early_shift", "near", "far", "gap_bill")},
+                 "mode": S.MODE, "gap_anchor": S.gap_anchor(), "gap_anchor_days": S.ACTIVE_GAP_ANCHOR["days"],
+                 "operating_margin": round(_operating_margin_final(plans, opening, today_balance, draws), 4),
+                 "knobs": {k: chosen.get(k) for k in ("open_factor", "early_shift", "near", "far", "gap_bill")},
                  "gap": chosen["eval"], "projection": chosen["base"], "projection_fixed": chosen["fixed"],
                  "avg_late": avg_lateness(plans)},
     }
+
+
+def healthy_projection(plans: list[Row], products: list[Row], bills: list[Row], scale: float,
+                       today_balance: float) -> dict[str, Any]:
+    """Healthy mode: open invoices and the order book at normal size; record the projection.
+
+    The real health check is the Monte Carlo forecast after loading (verify_seed / tests): it also
+    estimates future material purchases, which this bills-only projection leaves out.
+    """
+    apply_amounts(plans, products, scale, only="open")
+    apply_amounts(plans, products, scale, only="drafts")
+    late = avg_lateness(plans)
+    unpaid = [{**p, "status": "draft" if p["is_draft"] else "sent", "customer_id": p["customer_id"]}
+              for p in plans if p["paid_date"] is None]
+    open_bills = [b for b in bills if b["paid_date"] is None]
+    base = project(S.TODAY, today_balance, unpaid, open_bills, late)
+    fixed = project(S.TODAY, today_balance, unpaid, open_bills, late, free_fixes=True)
+    low = min(r["end_balance"] for r in base)
+    return {"open_factor": 1.0, "near": 1.0, "far": 1.0, "base": base, "fixed": fixed,
+            "eval": {"ok": low > 0, "problems": [] if low > 0 else [f"bills-only projection dips to {low:,.0f}"],
+                     "lowest_week_end": low, "end_balance": base[-1]["end_balance"]}}
+
+
+def _operating_margin_final(plans: list[Row], opening: float, today_balance: float, draws: list[Row]) -> float:
+    start = day(-S.HISTORY_DAYS)
+    revenue = sum(p.get("amount_paid") or 0.0 for p in plans if p["paid_date"] and start <= p["paid_date"] <= S.TODAY)
+    out_draws = -sum(t["amount"] for t in draws if t["amount"] < 0)
+    loans = sum(t["amount"] for t in draws if t["amount"] > 0)
+    return (today_balance - opening + out_draws - loans) / revenue if revenue else 0.0
 
 
 def generate_accounting() -> dict[str, Any]:
@@ -826,6 +886,8 @@ def generate_accounting() -> dict[str, Any]:
     Tries each gap anchor in scenario.GAP_ANCHOR_DAYS (week 5, then 6, then 7) until the story
     conditions hold. Raises SeedError with the closest attempt per anchor if none works.
     """
+    if S.MODE != "story":
+        return _attempt()
     failures = []
     main_target = S.TARGET_TODAY_BALANCE
     try:

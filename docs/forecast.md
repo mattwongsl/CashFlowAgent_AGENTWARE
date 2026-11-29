@@ -1,11 +1,15 @@
-# Forecast engine (Monte Carlo, 13 weeks)
+# Forecast engine (Monte Carlo, 91 days)
 
 The engine answers: *"Given everything Northbound knew at the end of day X, what could the bank
-balance do over the next 13 weeks, how likely is it to run out of cash, why, and what fixes it?"*
-It is pure Python + NumPy, makes **no LLM or API calls**, and is deterministic for a given `seed`.
+balance do on each of the next 91 days, how likely is it to run out of cash, when, why, and what
+fixes it?"* It is pure Python + NumPy, makes **no LLM or API calls**, and is deterministic for a
+given `seed`.
+
+Results are **daily first**: one row per day, then cash gaps built from risky days, with weeks as a
+summary built from the days.
 
 ```
- db.get_snapshot(as_of) ─┐                                    ┌─► weekly bands, P(shortfall), gap profile
+ db.get_snapshot(as_of) ─┐                                    ┌─► daily rows, cash gaps + causes, weekly summary
  order book / history ───┼─► inputs.py ─► engine.py ─► 5,000 ─┼─► drivers (which invoices/bills matter)
  accepted email signals ─┘   (+ levers)   (vectorised) futures └─► spare cash, CVaR, owner-note text
                                ▲                                          │
@@ -75,9 +79,74 @@ Only **accepted** rows of `payment_signals` (`validation_status = 'validated'`) 
 | status `disputed`, no signal | The whole invoice pays 15 days later. |
 | remittance | Lands on its stated date (day 1 at the earliest), with no chance of non-payment. |
 | terms (`{"type":"terms","customer_id","terms_days"}`) | Due date = issued + stated terms for that customer. |
+| insolvency (`customer_id`) | That customer's open invoices probably never arrive (85%); its orders are dropped; no new orders. |
+| customer_lost (`customer_id`, optional `effective_date`) | No new orders; confirmed orders still ship unless dated after the cut-off. |
+| price_change (`category`, `pct`, `effective_date`) | Estimated material purchases billed from that date cost (1 + pct) more. |
 
 There's no history of kept and broken promises yet, so `p_keep` comes from config rather than being
 estimated per customer.
+
+## Daily risk and cash gaps (`metrics.daily_table`, `gaps.py`)
+
+This follows Ashmit's flow: daily risk, then a threshold check, then gaps traced to causes, then
+fixes compared on identical paths.
+
+1. **Each day.** For day 1–91 (`result.daily`):
+   - date and weekday;
+   - balance p5/p10/p25/p50/p75/p90/p95;
+   - `p_negative` (below zero), `p_shortfall` (below the line: zero, or −limit with an overdraft)
+     and `p_below_buffer`;
+   - expected money in and out;
+   - the known `events` that day ("Payroll $36.8k", "HST $24.6k", "FreshMart NB-24215 due ($33.9k)").
+2. **Weekly.** `result.weekly` is built from those rows:
+   - money in and out are the sum of the 7 days;
+   - the end-of-week bands are the last day's;
+   - the busiest day is listed.
+
+   A week's `low_p*` is the lowest balance *within each future*, which is why it can be lower than
+   any daily p50.
+3. **Threshold.**
+   - `p_shortfall_91d` = P(below the line on any of the 91 days).
+   - `needs_action = p_shortfall_91d > config.risk_threshold` (default `RISK_THRESHOLD = 0.10`).
+   - When it's false, `action = "monitor"`: check again at the next material change or the daily run.
+   - Other headline fields: `riskiest_day`, `first_risky_day`, `p_negative_91d`.
+4. **Gaps.**
+   - Consecutive days with `p_shortfall > threshold` form a gap. Gaps separated by ≤ 2 safe days are
+     merged (`gap_merge_days`).
+   - Each gap (`result.gaps`) has:
+     - `id`, `start`, `end`, `length_days`, `peak_day`, `max_daily_p_negative`;
+     - `p_negative`: the chance of going below the line on some day of the gap;
+     - depth: `lowest_p50` / `lowest_p90` (the 1-in-10 worse case) and `depth_p50/p90` below the
+       line, among futures that go below;
+     - duration: `days_below_p50/p90`;
+     - `expected_shortfall` ($, all futures);
+     - `causes` and a one-line `description`.
+5. **Causes.** Two kinds are considered:
+   - bills landing in the gap or up to 7 days before it;
+   - invoices due by the end of the gap.
+
+   Each is scored on the *same* futures: how much the gap's risk falls if the bill weren't there (or
+   moved to its due date), or if the invoice were paid on its due date. When the risk is ~100%, the
+   drop in the average shortfall ($) ranks them. Each cause carries its ids (`bill_id` /
+   `invoice_id`), amount, date, `is_movable`, `p_paid_before_gap` and the fix type that could help.
+
+**Fixes per gap.** `evaluate_changes` and `rank_fixes` report the 91-day totals *and*, for every
+baseline gap, before/after risk, depth and duration (`ev.gaps[k]["before"/"after"]`, `closed`).
+
+`rank_fixes` works like this:
+- **Candidates:** first the ones aimed at each gap's causes (move those bills, remind and offer
+  discounts on those invoices, finance them), then general candidates.
+- **Rows evaluated:**
+  - "Do nothing" (the baseline);
+  - every single fix;
+  - "All free fixes";
+  - "All free fixes + each paid option";
+  - the greedy plan.
+- **Ranking:** remaining 91-day risk (nearest point), then cost, then the average shortfall (gap
+  depth), then the expected days below the line (duration). `rank` starts at 1.
+
+Every row has `touches` (`invoice_ids`, `bill_ids`, `levers`), `expected_effect` (one line) and
+`needs_approval`, so the execution step can act on it directly.
 
 ## Using it from the agent (for Ashmit)
 
@@ -86,22 +155,36 @@ from forecast import run_forecast, evaluate_changes, rank_fixes, size_facility
 from forecast.changes import (MoveBillToDueDate, DeferBill, SendReminder, EarlyPaymentDiscount,
                               Overdraft, InvoiceFinance, CustomChange)
 
-r = run_forecast("2026-11-26")                 # ForecastResult, ~1.5 s
-r.p_shortfall, r.riskiest_week, r.gap          # headline risk + depth / days below / first day
-r.drivers[:3]                                  # invoices driving the risk (customer, amount, due, expected)
-r.spare_cash["weeks_10_13_amount"]             # safe-to-spend
-r.summary_text()                               # numbers-only paragraph for the LLM owner note
-r.to_dict()                                    # JSON; run_forecast(..., save=True) writes forecast_runs + event_log
+r = run_forecast("2026-11-26")                 # ForecastResult, ~2 s
+if not r.needs_action:                         # P(below zero on any of 91 days) <= 10%
+    ...                                        # r.action == "monitor": wait for the next change / daily run
+for g in r.gaps:                               # ordered by date
+    g["start"], g["end"], g["p_negative"], g["lowest_p50"], g["days_below_p50"], g["description"]
+    for c in g["causes"]:                      # outflows: bill_id, is_movable; inflows: invoice_id, p_paid_before_gap
+        ...
+r.daily[0]                                     # {"date", "weekday", "p10", "p50", "p90", "p_negative", "events", ...}
+r.riskiest_day, r.first_risky_day, r.p_shortfall_91d
+r.summary_text()                               # gaps by date with top causes, for the LLM owner note (numbers only)
+r.to_dict()                                    # JSON; save=True stores daily + gaps in forecast_runs.details
+
+rows = rank_fixes("2026-11-26")               # ranked: remaining risk, cost, depth, duration
+best = rows[0]                                 # rank 1 (usually the plan; find it with e.is_plan)
+best.touches       # {"invoice_ids": [...], "bill_ids": [...], "levers": [...]} -> what execution acts on
+best.gaps          # per gap: before/after risk, depth, duration, closed
+best.expected_effect, best.expected_cost, best.needs_approval
+baseline = next(e for e in rows if e.is_baseline)   # "Do nothing"
 
 ev = evaluate_changes("2026-11-26", [MoveBillToDueDate(bill_id=123), Overdraft(limit=50_000)])
-ev.p_shortfall_before, ev.p_shortfall_after, ev.risk_removed, ev.expected_cost, ev.cost_per_pp
-ev.gap_reduction        # $ of average shortfall removed: still moves when P(shortfall) is ~100%
-ev.needs_approval       # True when it costs money or takes on debt
-
-plan, *others = rank_fixes("2026-11-26")      # plan first (is_plan=True), then free fixes, then paid ones
-plan.notes              # the steps; free fixes run automatically, paid ones go to the owner
+ev.p_shortfall_91d_before, ev.p_shortfall_91d_after, ev.gaps, ev.expected_cost, ev.needs_approval
 size_facility("2026-11-26", kind="overdraft")  # smallest limit for P(shortfall) <= 5% + expected interest
 ```
+
+Still available, unchanged: `p_shortfall`, `riskiest_week`, `first_risky_week`, `weekly`, `gap`,
+`drivers`, `outflow_drivers`, `spare_cash`, `facility_needed`; on evaluations `p_shortfall_before/after`,
+`risk_removed`, `cost_per_pp`, `gap_reduction`, `is_plan`.
+
+**One rename:** the chart data that used to be `result.daily` (a dict of lists) is now
+`result.daily_bands`. `daily` is the per-day list.
 
 | Lever | Effect | Cost |
 |---|---|---|
@@ -117,9 +200,13 @@ Rates and limits default to `db.get_credit_facilities()`.
 
 ## Command line
 
+`--oracle` (demo and testing only) adds the signals a perfect email reader would extract from
+injected incidents. It reads ground truth, so the agent never uses it (see [incidents.md](incidents.md)).
+
 ```bash
 python -m forecast.cli run --as-of 2026-11-26 --charts --json out/forecast.json   # [--no-future-sales] [--no-purchases] [--save]
-python -m forecast.cli fixes --as-of 2026-11-26 --charts
+python -m forecast.cli daily --as-of 2026-11-26                                   # all 91 days + gaps
+python -m forecast.cli fixes --as-of 2026-11-26 --charts --json out/fixes.json
 python -m forecast.cli facility --as-of 2026-11-26 --kind overdraft               # or invoice_finance
 python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27
 python -m forecast.cli replay --from 2026-11-18 --to 2026-11-29 \
@@ -127,22 +214,42 @@ python -m forecast.cli replay --from 2026-11-18 --to 2026-11-29 \
     --signal remittance:NB-24216:2026-11-26@2026-11-25
 ```
 
-Charts go to `out/charts/`: fan chart, weekly shortfall bars, drivers, before/after the plan, and
-the backtest.
+`run` prints the gaps table (with causes) and the 10 riskiest days. Charts go to `out/charts/`:
+- the fan chart, with each gap shaded and labelled;
+- the daily P(negative) chart, with the threshold line;
+- weekly bars, drivers, before/after the plan, and the backtest.
 
 ## What it says on seed day (2026-11-26)
 
-![fan](img/fan.png)
+Seed-story view (`--no-purchases`):
+
+![fan, seed story](img/fan_gaps_known_bills.png)
+![daily risk, seed story](img/daily_risk_known_bills.png)
 
 | | Default (purchases estimated) | Bills already received only (`--no-purchases`) |
 |---|---|---|
-| P(shortfall, 13 weeks) | 100% | 100% |
-| First week above 50% | week 5 (Dec 25–31) | week 5 |
-| Riskiest week | 11 (median low −$141k) | **5** (median low −$62k) |
-| Deepest point if short, p50 / p90 | −$155k / −$194k | −$85k / −$116k |
-| Recovers within 13 weeks | no | yes, weeks 10–13 (≈ $65k spare by Feb 25) |
+| P(below zero on any of 91 days) | 100% (act) | 100% (act) |
+| First risky day / riskiest day | Dec 14 / Feb 8 | Dec 14 / Dec 28 |
+| Main gap | **Dec 25 – Feb 25** (63 days, 100%, median low −$155k, below zero ~63 days) | **Dec 25 – Jan 29** (36 days, 100%, median low −$85k, 1-in-10 −$116k, below zero ~28 days) |
+| Smaller gaps | Dec 14 (12%) | Dec 14 (12%), Feb 5–6 (17%) |
+| Recovers within 91 days | no | yes (≈ $65k spare by Feb 25) |
 | Overdraft needed for ≤ 5% risk | $208k (bank limit is $50k) | $127k |
-| Recommended plan | free fixes + 3 discounts + invoice finance + $198k overdraft; ≈ $5.4k | free fixes + 3 discounts + 2 invoice finance + $58k overdraft; ≈ $8.0k |
+| Rank-1 plan | free fixes + discounts + invoice finance + **$198k overdraft** (above the limit); ≈ $5.6k; 100% → 4.9% | free fixes + discounts + 3 invoice finance + **$39k overdraft** (within the limit); ≈ $10.6k; 100% → 4.9% |
+
+Main-gap causes, seed-story view, in order:
+1. Great Lakes linerboard $38.0k (Dec 25, movable);
+2. payroll $36.8k (Dec 24);
+3. FreshMart NB-24215 $33.9k, due Dec 21: only a 4% chance it arrives before the gap; it usually
+   pays ~32 days late;
+4. HST $24.6k (Dec 25).
+
+The plan takes that gap from 100% to 5% risk, its median depth from $85k to $8k and its median
+duration from 28 to 3 days.
+
+Default view (purchases estimated):
+
+![fan, default](img/fan_gaps.png)
+![daily risk, default](img/daily_risk.png)
 
 Top driver in the seed-story view: FreshMart NB-24215 ($33.9k, due Dec 21, usually ~32 days late).
 Paid on its due date, it would cut the average shortfall by ≈ $30k.
