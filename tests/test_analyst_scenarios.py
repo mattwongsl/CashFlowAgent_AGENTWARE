@@ -139,6 +139,44 @@ class AnalystScenarioTest(unittest.TestCase):
         self.assertEqual(hard["recommendation"]["actions"], [])
         self.assertIn("additional liquidity", hard["recommendation"]["follow_up"])
 
+    def test_bundle_runs_missing_free_comparisons_inside_the_tool_call(self):
+        def respond(messages):
+            context = json.loads(messages[0]["content"])
+            if len(messages) == 1:
+                name = "inspect_gap"
+                arguments = {"gap_id": context["forecast"]["gaps"][0]["id"]}
+            else:
+                name = "test_fixes"
+                arguments = {"bill_ids": [304, 306], "overdraft_limit": 3000}
+            return {"output": [{"type": "function_call", "name": name, "call_id": name,
+                                "arguments": json.dumps(arguments)}]}
+
+        with patch.object(analyst, "MAX_TOOL_CALLS", 2):
+            result = run_scenario("mixed", respond)
+        self.assertNotIn("investigation_status", result)
+        self.assertEqual(len(result["trace"]), 2)
+        plan = result["recommendation"]
+        self.assertEqual(plan["status"], "awaiting_approval")
+        tests = plan["test"]["prerequisite_tests"]
+        self.assertEqual([[action["target_id"] for action in test["actions"]] for test in tests],
+                         [[304], [306], [304, 306]])
+        self.assertEqual([test["comparison_cost"] for test in tests], [0, 0, 0])
+        self.assertLessEqual(plan["test"]["p_shortfall_91d_after"], CONFIG.shortfall_target)
+
+    def test_exhaustion_reports_progress_and_keeps_unchecked_plans_out_of_the_queue(self):
+        def respond(_):
+            return {"output": [{"type": "function_call", "name": "test_fixes", "call_id": "first-test",
+                                "arguments": '{"bill_ids":[304]}'}]}
+
+        with patch.object(analyst, "MAX_TOOL_CALLS", 1):
+            result = run_scenario("free", respond)
+        self.assertEqual(result["investigation_status"], "incomplete")
+        self.assertNotIn("recommendation", result)
+        self.assertEqual(result["investigation_progress"], {
+            "tool_calls_used": 1, "tool_call_limit": 1, "valid_plan_tests": 1,
+            "free_comparison_complete": False, "evidence_checks": 0,
+        })
+
 
 if __name__ == "__main__":
     print(json.dumps({case: run_scenario(case) for case in ("free", "mixed", "unresolved")}, indent=2))

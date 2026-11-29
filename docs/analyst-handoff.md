@@ -101,6 +101,12 @@ returns its existing IDs. An incomplete investigation can be retried. A
 changed snapshot has a new case key, so the executor should recheck older
 proposals before taking action.
 
+The model gets up to 40 tool calls by default. A small bundle can run missing
+free comparisons inside a single tool call. If the run still ends incomplete,
+`investigation_progress` shows how many plans were tested and how many evidence
+checks completed. Retry the same event with `--max-tool-calls 50` if the case
+needs more exploration.
+
 ## See the result
 
 Open the saved JSON report and read `baseline.risk_91d`, `recommendation`,
