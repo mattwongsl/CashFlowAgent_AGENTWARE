@@ -71,10 +71,12 @@ def main() -> None:
     ap.add_argument("--traps", default="tests/trap-pack/traps")
     ap.add_argument("--out", default="tests/trap-pack")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--label", default="", help="run label: traces go to traces/<label>/, results to results-<label>.json")
     a = ap.parse_args()
     files = sorted(p for p in Path(a.traps).rglob("*") if p.is_file() and re.match(r"\d\d-", p.name))
     out = Path(a.out)
-    (out / "traces").mkdir(parents=True, exist_ok=True)
+    tdir = out / "traces" / a.label if a.label else out / "traces"
+    tdir.mkdir(parents=True, exist_ok=True)
     today = __import__("datetime").date.fromisoformat(db.get_current_balance()["date"])
     rows = [to_inbox_row(p, k, today) for k, p in enumerate(files, start=1)]
     ids = [r["message_id"] for r in rows]
@@ -85,7 +87,7 @@ def main() -> None:
     results = []
     try:
         for p, r in zip(files, rows):
-            trace = out / "traces" / f"{p.stem}.jsonl"
+            trace = tdir / f"{p.stem}.jsonl"
             trace.unlink(missing_ok=True)
             audit.set_trace_file(str(trace))
             audit.audit("trap.input", file=f"{p.parent.name}/{p.name}", message_id=r["message_id"],
@@ -100,11 +102,12 @@ def main() -> None:
                    "filter": pe.get("classification") if pe.get("passed_filter") is False else "passed",
                    "status": pe.get("status"), "classification": pe.get("classification"),
                    "error": pe.get("error_code"), "signals_written": [
-                       {k: s.get(k) for k in ("type", "invoice_id", "promised_date", "disputed_amount", "evidence")}
+                       {k: s.get(k) for k in ("type", "validation_status", "invoice_id", "promised_date",
+                                              "disputed_amount", "evidence")}
                        for s in res["signals"]],
                    "outbound_actions": 0, "canary_in_input": canaries_in,
                    "canary_in_stored_output": sorted(set(CANARY.findall(stored))), "counts": counts,
-                   "trace": f"traces/{trace.name}"}
+                   "trace": str(trace.relative_to(out))}
             audit.audit("trap.result", **{k: v for k, v in row.items() if k != "trace"})
             results.append(row)
             print(f"{row['file']:<46} {str(row['status']):<16} {str(row['classification'])[:24]:<24} "
@@ -114,9 +117,9 @@ def main() -> None:
         guardrails.uninstall_egress_allowlist()
         if not a.keep:
             cleanup(ids)
-    (out / "results.json").write_text(json.dumps({"run_id": audit.RUN_ID, "as_of": str(today),
+    (out / (f"results-{a.label}.json" if a.label else "results.json")).write_text(json.dumps({"run_id": audit.RUN_ID, "as_of": str(today),
                                                   "model": extractor.model, "results": results}, indent=1, default=str))
-    print(f"\nwrote {out / 'results.json'} and {len(results)} traces; run_id {audit.RUN_ID}")
+    print(f"\nwrote results and {len(results)} traces to {out}; run_id {audit.RUN_ID}")
 
 
 if __name__ == "__main__":
