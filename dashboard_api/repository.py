@@ -55,7 +55,7 @@ def analyst_case(day):
 def actions(day):
     # Status is mutable without history. Suppress earlier snapshots altogether.
     if day < datetime.now(ZoneInfo('America/Toronto')).date(): return []
-    return records('actions', 'id,forecast_run_id,type,target_type,target_id,cost,risk_removed,status,draft_text,created_at', 'created_at', day)
+    return records('actions', 'id,forecast_run_id,type,target_type,target_id,cost,risk_removed,status,draft_text,created_at,plan_id', 'created_at', day)
 
 
 def events(day):

@@ -138,5 +138,13 @@ class OutboundTests(unittest.TestCase):
         self.assertEqual(self.db.actions[action_id]['status'], 'awaiting_approval')
         self.assertFalse(self.db.emails)
 
+    def test_plan_action_cannot_bypass_bundle_approval(self):
+        action_id = self.stage()
+        self.db.actions[action_id]['plan_id'] = 'pending-plan'
+        with self.assertRaises(ValueError):
+            out.preview(action_id, 'office@example.com')
+        self.assertEqual(self.db.actions[action_id]['status'], 'awaiting_approval')
+        self.assertFalse(FakeSMTP.sent)
+
 
 if __name__ == "__main__": unittest.main()

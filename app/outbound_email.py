@@ -73,6 +73,8 @@ def preview(action_id: int, business_email: str) -> dict:
     action = db.get_action(action_id)
     if not action or action.get("status") != "awaiting_approval" or action.get("type") != "reminder" or action.get("target_type") != "invoice":
         raise ValueError("Action is not an awaiting-approval invoice reminder")
+    if action.get("plan_id"):
+        raise ValueError("Analyst plan actions require the plan-aware executor before sending")
     invoice = _open_invoice(action["target_id"])
     customer = db.get_customer(invoice["customer_id"])
     if not customer or not action.get("draft_text"):

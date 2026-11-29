@@ -565,7 +565,8 @@ def claim_reminder(action: Row) -> bool:
     q = (client().table("actions").update({"status": "sending"})
          .eq("id", action["id"]).eq("status", "awaiting_approval")
          .eq("type", "reminder").eq("target_type", "invoice")
-         .eq("target_id", action["target_id"]).eq("draft_text", action["draft_text"]))
+         .eq("target_id", action["target_id"]).eq("draft_text", action["draft_text"])
+         .is_("plan_id", "null"))
     return bool(q.execute().data)
 
 
