@@ -78,7 +78,11 @@ def preview(action_id: int, business_email: str) -> dict:
     if not customer or not action.get("draft_text"):
         raise ValueError("Customer or reminder draft is missing")
     if action["draft_text"] != _reminder_body(invoice):
-        raise ValueError("Invoice or draft changed since staging; stage a fresh reminder")
+        from app.draft_generation.service import snapshot_fingerprint
+        recipient = _address(customer.get("ap_email") or customer.get("email"))
+        fingerprint = snapshot_fingerprint(action_id, invoice, recipient, action["draft_text"])
+        if not db.has_draft_snapshot(action_id, fingerprint):
+            raise ValueError("Invoice, recipient or draft changed since generation; stage a fresh reminder")
     data = {"action_id": action_id, "invoice_id": invoice["id"], "from_address": _address(business_email),
             "to_address": _address(customer.get("ap_email") or customer.get("email")),
             "subject": f"Payment reminder: invoice {invoice['invoice_number']}",
