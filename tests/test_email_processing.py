@@ -28,7 +28,7 @@ class ProcessingTests(unittest.TestCase):
         db.finish_email.assert_not_called()
 
     @patch("app.email_pipeline.service.db")
-    def test_unresolved_signal_goes_to_review(self, db):
+    def test_unresolved_signal_is_saved_as_unverified(self, db):
         db.get_customers.return_value = []
         db.get_all_purchase_order_numbers.return_value = []
         db.get_unprocessed_emails.return_value = [self.email]
@@ -39,8 +39,11 @@ class ProcessingTests(unittest.TestCase):
             def extract(self, email):
                 return Extraction(classification="needs_review", signals=[])
         counts = process_batch(Fake(), date(2026, 1, 1))
-        self.assertEqual(counts["review_required"], 1)
-        self.assertEqual(db.finish_email.call_args.args[6], [])
+        self.assertEqual(counts["processed"], 1)
+        signal = db.finish_email.call_args.args[6][0]
+        self.assertEqual(signal["type"], "needs_review")
+        self.assertEqual(signal["validation_status"], "unverified")
+        self.assertIsNone(signal["invoice_id"])
 
     @patch("app.email_pipeline.service.db")
     def test_gemini_http_error_is_sanitized(self, db):

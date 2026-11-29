@@ -12,7 +12,7 @@ import concurrent.futures
 from app import control, db
 from app.audit import audit, excerpt
 from app.email_filter import build_context, filter_email
-from app.email_pipeline.validation import validate
+from app.email_pipeline.validation import save_observations
 
 
 class AccountingLookupError(Exception):
@@ -121,11 +121,8 @@ def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None):
                                   "amount": x.amount, "evidence": excerpt(x.evidence, 120)} for x in result.signals],
                       model=getattr(extractor, "model", None), **usage)
                 stage = "validation"
-                signals, review = validate(email, result, invoice_with_customer)
-                status = "review_required" if review else ("irrelevant" if result.classification == "irrelevant" else "processed")
-                if review:
-                    # Keep raw proposals for review, but publish no partial assumptions.
-                    signals = []
+                signals = save_observations(email, result, invoice_with_customer)
+                status = "irrelevant" if result.classification == "irrelevant" and not signals else "processed"
                 classification, model = result.classification, getattr(extractor, "model", None)
             stage = "persistence"
             if not db.finish_email(message_id, token, decision.passed_filter, classification, model, status, signals, extraction):

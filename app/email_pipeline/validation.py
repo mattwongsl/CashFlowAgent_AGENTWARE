@@ -15,6 +15,12 @@ def resolve_date(expression, evidence, received_at):
         return date.fromisoformat(phrase).isoformat()
     except ValueError:
         pass
+    # Resolve explicit month/day/year only; never infer a missing year.
+    for fmt in ("%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(phrase, fmt).date().isoformat()
+        except ValueError:
+            pass
     try:
         timestamp = datetime.fromisoformat(received_at.replace("Z", "+00:00"))
         if timestamp.tzinfo is None:
@@ -119,3 +125,52 @@ def validate(email, extraction, lookup_invoice):
             "disputed_amount": str(amount) if item.type == "dispute" and amount is not None else None,
             "confidence": item.confidence, "evidence": evidence, "signal_key": key})
     return accepted, review
+
+
+def save_observations(email, extraction, lookup_invoice):
+    """Preserve model proposals without claiming that uncertain fields are validated.
+
+    Exact validation is attempted per item so a questionable item does not discard
+    independently valid items. Unresolved items remain explicitly unverified.
+    """
+    from app.email_pipeline.models import Extraction
+    if extraction.classification == "irrelevant" and not extraction.signals:
+        return []
+    out = []
+    text = f"{email.get('subject') or ''}\n{email.get('body_text') or ''}"
+    for item in extraction.signals:
+        single = Extraction(classification=extraction.classification, signals=[item])
+        accepted, review = validate(email, single, lookup_invoice)
+        if accepted and not review:
+            out.extend(accepted)
+            continue
+        evidence = item.evidence.strip()
+        supported = bool(evidence and evidence in text)
+        number = (item.invoice_number or '').strip()
+        # Never attach a guessed invoice unless its reference appears in the email.
+        invoice = lookup_invoice(number) if number and number.casefold() in text.casefold() else None
+        promised = None
+        if supported and item.date_expression:
+            promised = resolve_date(item.date_expression, evidence, email.get('received_at'))
+        elif supported and item.promised_date and item.promised_date in evidence:
+            try: promised = date.fromisoformat(item.promised_date).isoformat()
+            except ValueError: pass
+        amount = None
+        if supported and item.type == 'dispute' and item.amount and item.amount in evidence:
+            try:
+                value = Decimal(item.amount.replace(',', ''))
+                if value.is_finite() and value >= 0 and (not item.currency or item.currency.upper() == 'CAD'):
+                    amount = str(value)
+            except InvalidOperation: pass
+        key = hashlib.sha256((item.type + '|' + number + '|' + evidence).encode()).hexdigest()
+        out.append({'invoice_id': invoice.get('id') if invoice else None,
+                    'customer_id': invoice.get('customer_id') if invoice else None,
+                    'type': item.type, 'promised_date': promised, 'disputed_amount': amount,
+                    'confidence': item.confidence, 'evidence': evidence if supported else None,
+                    'signal_key': key, 'validation_status': 'unverified'})
+    if not out and extraction.classification != 'irrelevant':
+        out.append({'invoice_id': None, 'customer_id': None, 'type': extraction.classification,
+                    'promised_date': None, 'disputed_amount': None, 'confidence': None,
+                    'evidence': None, 'signal_key': hashlib.sha256(extraction.classification.encode()).hexdigest(),
+                    'validation_status': 'unverified'})
+    return out
