@@ -49,6 +49,25 @@ class EmailFilterTests(unittest.TestCase):
             with self.subTest(subject=email["subject"]):
                 self.check(True, **email)
 
+    def test_nonfinancial_topics_and_notices(self):
+        cases = [
+            dict(subject="Webinar: Getting paid faster", body_text="B2B payment terms that work. Register here."),
+            dict(subject="Your payment limits have been updated", body_text="Your daily EFT payment limit has been updated."),
+            dict(subject="Payment received – your Premium subscription", body_text="Your next billing date is next month."),
+            dict(from_address="ap@example.ca", subject="Artwork files – new carton", body_text="Please review the artwork proof."),
+            dict(subject="RE: Artwork proof", body_text="Looks good.\nOn Monday wrote:\n> Invoice payment is overdue"),
+        ]
+        for email in cases:
+            with self.subTest(email=email): self.check(False, **email)
+
+    def test_financial_updates_override_nonfinancial_subject(self):
+        for body in ("The invoice is overdue", "Payment is delayed", "We dispute the invoice"):
+            with self.subTest(body=body):
+                self.check(True, from_address="ap@example.ca", subject="Artwork proof", body_text=body)
+        self.check(True, from_address="ap@example.ca", subject="Webinar payment", body_text="Invoice is overdue")
+        self.check(True, subject="Invoice overdue", body_text="Please see attached invoice", attachment_names=["invoice.zip"])
+        self.check(True, subject="Hello", body_text="Can we talk?")
+
     def test_ground_truth_is_not_read(self):
         self.check(True, from_address="someone@gmail.com", subject="Hello", body_text="Can we talk?", gt_category="noise")
 

@@ -66,6 +66,27 @@ _RISKY_ATTACHMENT = re.compile(r"\.(?:html?|zip|exe|js|scr|iso)$", re.I)
 _SUSPECT_DOMAIN = re.compile(r"(?:mailer-pro\.top|bizdeals\.xyz|secure-notice\.info|promo-hub\.biz)$", re.I)
 _ORDER_REF = re.compile(r"(?<!\w)(?:NB-\d+|PO[- #]?\d+)(?!\w)", re.I)
 
+# Specific message purposes, evaluated before broad terms like "payment".
+_PROMOTIONAL_TOPIC = re.compile(r"\b(?:webinar|newsletter|weekly deals|exhibitor invitation|early.bird|% off)\b", re.I)
+_NONFINANCIAL_SUBJECT = re.compile(
+    r"\b(?:artwork (?:files|proof)|sample request|lead time question|"
+    r"delivery appointment|delivery confirmation|die.?line proof|"
+    r"shipping schedule|pickup confirmation|order confirmation|reorder\?)\b", re.I)
+_NOTICE = re.compile(
+    r"\b(?:payment limits? (?:have been|has been|were) updated|"
+    r"new in .{0,40}(?:dashboard|software)|"
+    r"(?:premium|software|monthly|annual) subscription|"
+    r"invoice .{0,60}(?:paid automatically|charged to the card)|"
+    r"package could not be delivered)\b", re.I)
+_FINANCIAL_ACTION = re.compile(
+    r"\b(?:pay(?:ment|ing)?|paid|remit\w*|eft|cheque|wire|overdue|"
+    r"disput\w*|credit note|refund|amount due|invoice|bill(?:ing)?|price increase)\b", re.I)
+
+
+def _current_body(body: str) -> str:
+    """Exclude quoted thread history when assessing the new message's intent."""
+    return re.split(r"(?im)^\s*(?:On .+ wrote:|-----Original Message-----|>)", body, maxsplit=1)[0]
+
 
 @dataclass(frozen=True)
 class FilterContext:
@@ -126,6 +147,20 @@ def filter_email(email: dict[str, Any], context: FilterContext) -> FilterDecisio
     if isinstance(attachments, str):
         attachments = [attachments]
     risky_attachment = any(_RISKY_ATTACHMENT.search(str(filename)) for filename in attachments)
+
+    # Explicit promotions and routine notices can contain generic financial
+    # words. Preserve known parties and genuine references before excluding them.
+    current = _current_body(body)
+    current_text = f"{subject}\n{current}"
+    if not known_customer and not verified_po and not order_reference:
+        if _PROMOTIONAL_TOPIC.search(subject):
+            return FilterDecision(False, "promotional_topic")
+        if _NOTICE.search(current_text):
+            return FilterDecision(False, "non_actionable_notice")
+    # Artwork and shipping logistics are outside the payment-signal extractor;
+    # transactional content in the current reply takes precedence.
+    if _NONFINANCIAL_SUBJECT.search(subject) and not _FINANCIAL_ACTION.search(current):
+        return FilterDecision(False, "nonfinancial_logistics")
 
     # Suspicious characteristics alone cannot override financial evidence.
     if suspicious and not financial_evidence and (risky_attachment or is_promo):

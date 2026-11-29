@@ -275,7 +275,7 @@ begin
       source_email_id,confidence,evidence,validation_status,signal_key)
     values((signal->>'invoice_id')::int,(signal->>'customer_id')::int,signal->>'type',
       (signal->>'promised_date')::date,(signal->>'disputed_amount')::numeric,p_message_id,
-      (signal->>'confidence')::numeric,signal->>'evidence','validated',signal->>'signal_key')
+      (signal->>'confidence')::numeric,signal->>'evidence',case when signal->>'validation_status' = 'unverified' then 'unverified' else 'validated' end,signal->>'signal_key')
     on conflict (source_email_id,signal_key) where signal_key is not null do nothing;
   end loop;
   update processed_emails set status=p_status, passed_filter=p_passed, classification=p_classification,

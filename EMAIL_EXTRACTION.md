@@ -14,9 +14,11 @@ Google's API when the processing command is run. Usage may incur API charges.
    and may incur costs. Use the existing filter preview first if desired.
 
 `processed_emails` contains the status, attempts, and raw structured proposal
-for review. Only validated signals are written to `payment_signals`. The
-`review_required` status requires human handling; it is terminal until manually
-reopened. Failures are retried on a later command invocation up to three claims.
+for review. Validated signals and explicitly `unverified` model observations are written to `payment_signals`.
+New processing does not route uncertain outcomes to `review_required`; existing review records
+remain unchanged and are not automatically reprocessed. The forecast reads unverified signals too.
+An observation without a matched invoice, or with an unsupported type, is ignored by the current forecast.
+A linked but unverified signal can change forecast results; it is not proof of payment. Failures are retried on a later command invocation up to three claims.
 Workers use ten-minute leases. Avoid running the older filter script with
 `--save-exclusions` while extraction workers are running.
 
@@ -29,12 +31,12 @@ generic `processing_error` records cannot be diagnosed retroactively. A retry
 clears the old category when claimed. `failure_recording_errors` means saving
 the failure itself failed; the lease must expire before another attempt.
 
-This initial validator deliberately sends uncertain cases to review. It accepts
+The validator marks uncertain cases unverified; original model proposals are retained in `processed_emails.extraction_result`. It accepts
 explicit ISO dates and simple expressions such as today, tomorrow, and in 3 days,
 resolved from the received timestamp in Toronto. Ambiguous relative dates and
-unknown customer addresses require review. Delay and extension signals with a
+unknown customer addresses yield unverified observations. Delay and extension signals with a
 supported date may be saved; payment claims with unsupported amount fields
-require review. A sender-address match does not authenticate the sender.
+are stored as unverified observations; remittance amounts remain in the raw extraction because the signal table has no general amount column. A sender-address match does not authenticate the sender.
 No email marks an invoice paid. Promises do not guarantee payment. Forecast
 notification, review UI, and automatic forecast reruns are not implemented.
 
