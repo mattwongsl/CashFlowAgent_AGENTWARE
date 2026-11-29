@@ -10,7 +10,8 @@ Agent-only reset strategy (snapshot restore):
     emails.held_back  (which story emails start hidden for the live drip)
   The agent may edit invoices.status / paid_date / amount_paid and bills.scheduled_pay_date /
   paid_date during a run. --agent-only copies the snapshot back, wipes the agent-memory tables,
-  resets the seed sync cursor, re-hides the held-back emails and deletes Mailpit test emails (local
+  resets the seed sync cursor, re-hides the held-back emails, removes injected incidents (every row
+  listed in incidents.affected) and deletes Mailpit test emails (local
   simulator mail, re-sent on demand). Gmail-sourced emails are kept: the Gmail cursor isn't reset,
   so deleting them would lose them.
 """
@@ -24,7 +25,7 @@ from db.connection import get_connection
 ALL_TABLES = [
     "event_log", "actions", "forecast_runs", "payment_signals", "processed_emails", "sync_state",
     "emails", "bank_balance", "bank_transactions", "bills", "suppliers", "invoice_lines",
-    "invoices", "purchase_orders", "products", "customers", "credit_facilities",
+    "invoices", "purchase_orders", "products", "customers", "credit_facilities", "incidents", "seed_meta",
 ]
 AGENT_TABLES = ["event_log", "actions", "forecast_runs", "payment_signals", "processed_emails"]
 
@@ -55,8 +56,28 @@ def agent_only_reset() -> None:
         hidden = conn.execute(
             "update emails set visible = false where held_back and visible").rowcount
         mailpit = conn.execute("delete from emails where source = 'mailpit'").rowcount
+        injected = remove_incidents(conn)
     print(f"Agent memory cleared ({', '.join(AGENT_TABLES)}); restored {inv} invoice(s), "
-          f"{bills} bill(s); re-hid {hidden} held-back email(s); deleted {mailpit} Mailpit email(s).")
+          f"{bills} bill(s); re-hid {hidden} held-back email(s); deleted {mailpit} Mailpit email(s); "
+          f"removed {injected} injected incident(s).")
+
+
+def remove_incidents(conn) -> int:
+    """Delete every row the incident injector created (listed in incidents.affected), then the incidents."""
+    rows = conn.execute("select affected from incidents").fetchall()
+    for (aff,) in rows:
+        aff = aff or {}
+        if aff.get("email_message_ids"):
+            conn.execute("delete from emails where message_id = any(%s)", (aff["email_message_ids"],))
+        if aff.get("invoice_ids"):
+            conn.execute("delete from invoice_lines where invoice_id = any(%s)", (aff["invoice_ids"],))
+            conn.execute("delete from invoices where id = any(%s)", (aff["invoice_ids"],))
+        if aff.get("purchase_order_ids"):
+            conn.execute("delete from purchase_orders where id = any(%s)", (aff["purchase_order_ids"],))
+        if aff.get("bill_ids"):
+            conn.execute("delete from bills where id = any(%s)", (aff["bill_ids"],))
+    conn.execute("delete from incidents")
+    return len(rows)
 
 
 def main() -> None:

@@ -34,4 +34,8 @@ class GeminiExtractor:
         response = self.client.models.generate_content(model=self.model, contents=prompt,
             config={"response_mime_type": "application/json", "response_json_schema": Extraction.model_json_schema(),
                     "temperature": 0})
+        u = getattr(response, "usage_metadata", None)
+        self.last_usage = {"tokens_in": getattr(u, "prompt_token_count", None) or 0,
+                           "tokens_out": (getattr(u, "candidates_token_count", None) or 0)
+                           + (getattr(u, "thoughts_token_count", None) or 0)} if u else {}
         return Extraction.model_validate_json(response.text)

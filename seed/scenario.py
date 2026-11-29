@@ -435,3 +435,30 @@ def gap_anchor(offset_days: int | None = None, today: date = TODAY) -> date:
 
 
 ACTIVE_GAP_ANCHOR = {"days": GAP_ANCHOR_DAYS[0]}
+
+
+# ----------------------------------------------------------------------------- seed mode
+# healthy (default): a normal, profitable business with NO engineered cash gap. Problems are added
+#   later as incidents (scripts/inject_incidents.py), arriving as new data the agent must notice.
+# story: the original engineered week-5 cash gap with its story emails (SEED_MODE=story).
+MODE = os.getenv("SEED_MODE", "healthy").strip().lower()
+if MODE not in ("healthy", "story"):
+    raise ValueError(f"SEED_MODE must be 'healthy' or 'story', not {MODE!r}")
+OPERATING_MARGIN_TARGET = None            # story mode prefers thin margins instead
+if MODE == "healthy":
+    STORY_ORDERS = {}                     # no pre-planted overdue/disputed story invoices
+    TARGET_TODAY_BALANCE = 160000         # a real cushion: problems hurt, but the business can fix most
+    TODAY_BALANCE_FALLBACKS = []          # of them itself (chase customers, pay suppliers on time) without borrowing
+    TODAY_BALANCE_RANGE = (125000, 200000)
+    HISTORY_MIN_BALANCE_TARGET = 70000    # comfortable all year: no near-zero dip
+    HISTORY_MIN_BALANCE_RANGE = (45000, 300000)
+    OPENING_BALANCE_TARGET = 170000
+    OPERATING_MARGIN_TARGET = 0.125       # cash generated before dividends, as a share of sales
+    CALIBRATION_GRID = {"scale": [round(1.0 + 0.02 * i, 2) for i in range(46)],
+                        "opening": [100000 + 25000 * i for i in range(9)],
+                        "ceiling": [None, 320000, 260000, 220000, 190000, 170000]}
+
+# Healthy mode: like many small firms, Northbound pays some suppliers a few days early out of habit
+# (autopay, keeping good terms). Each received, unpaid, movable supplier bill is scheduled early with
+# this probability; moving it back to its due date is a free fix the agent can find.
+EARLY_PAY_HABIT = {"share": 0.5, "days_early": (5, 14)}

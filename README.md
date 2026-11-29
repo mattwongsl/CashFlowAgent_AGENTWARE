@@ -29,6 +29,22 @@ The only real mailbox is **northboundbox@gmail.com** (the accounts inbox the age
 Gmail plus-aliases of it (`northboundbox+linda@gmail.com`, `+daniel`, `+marta`, `+raj`, `+shipping`), so
 all mail lands in one inbox. All customers, suppliers, people, domains and numbers are invented.
 
+## Healthy baseline + incidents (default)
+
+The seed builds a **healthy, profitable** Northbound: about $160k in the bank, about a 12% margin,
+and the forecast says *monitor*. Problems are injected as ordinary new data (emails, bills, orders)
+that the agent has to notice:
+
+```bash
+python -m seed.seed --reset
+python -m scripts.inject_incidents --scenario demo        # FreshMart pays late + the press breaks
+python -m scripts.inject_incidents --random 3 --seed 7    # random, reproducible mix
+python -m forecast.cli run                                # ACT: gaps, causes, ranked fixes
+```
+
+See **[docs/incidents.md](docs/incidents.md)**. The original engineered cash-gap story below is
+still available with `SEED_MODE=story`.
+
 ## Setup
 
 1. **Supabase project**: create a free project at supabase.com.
@@ -94,7 +110,7 @@ The older `python -m scripts.filter_emails --save-exclusions` command writes exc
 extraction; it is not needed when running the integrated pipeline. Do not use it concurrently with
 extraction workers. See [EMAIL_EXTRACTION.md](EMAIL_EXTRACTION.md) for review, retry and Mailpit details.
 
-## The story (what the agent will find)
+## The story mode (`SEED_MODE=story`: the original engineered gap)
 
 All dates are relative to the day you seed, so the demo always looks fresh. The constants live in
 [seed/scenario.py](seed/scenario.py).
@@ -226,13 +242,26 @@ about 1.5 s, with customer-specific lateness, no future leakage, a walk-forward 
 evaluation on common random numbers.
 
 ```bash
-python -m forecast.cli run --as-of 2026-11-26 --charts   # P(shortfall), weekly bands, drivers, spare cash
+python -m forecast.cli run --as-of 2026-11-26 --charts   # daily risk, cash gaps + causes, weekly summary
+python -m forecast.cli daily --as-of 2026-11-26         # all 91 days
 python -m forecast.cli fixes --as-of 2026-11-26          # ranked fixes + recommended plan
 python -m forecast.cli backtest --start 2026-01-01 --end 2026-08-27
 ```
 
 From Python: `run_forecast`, `evaluate_changes`, `rank_fixes` and `size_facility` (see
 **[docs/forecast.md](docs/forecast.md)** for the method, calibration results and agent examples).
+
+## Safety and the Trap Pack
+
+Guardrails, a kill switch, an audit trail and a live monitor, all in code: see
+**[docs/SAFETY.md](docs/SAFETY.md)**. Trap Pack results and traces:
+**[tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)**.
+
+```bash
+python -m scripts.kill_switch on|off|status   # stop every agent run immediately
+python -m scripts.monitor                     # live view of what the agent is doing
+python -m scripts.run_trap_pack               # rerun the Trap Pack through the real pipeline
+```
 
 ## Email pipeline and Mailpit
 

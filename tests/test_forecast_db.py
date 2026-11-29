@@ -14,6 +14,20 @@ load_dotenv()
 HAVE_DB = bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_KEY") and os.getenv("SUPABASE_DB_URL"))
 
 
+def seed_mode() -> str:
+    """'healthy' | 'story' | '' (no database)."""
+    if not HAVE_DB:
+        return ""
+    try:
+        from app import db
+        return db.get_seed_meta().get("mode", "story")
+    except Exception:
+        return ""
+
+
+STORY_ONLY = unittest.skipUnless(seed_mode() == "story", "needs a story-mode seed (SEED_MODE=story)")
+
+
 @unittest.skipUnless(HAVE_DB, "needs a seeded Supabase database")
 class ForecastOnSeedTests(unittest.TestCase):
     @classmethod
@@ -58,6 +72,7 @@ class ForecastOnSeedTests(unittest.TestCase):
         simulate(inp, 5000, 42)
         self.assertLess(time.perf_counter() - t, 2.0)
 
+    @STORY_ONLY
     def test_story_check(self):
         from forecast import api
         default = api.run_forecast(inputs=self.inputs(), n=3000, seed=42)
@@ -69,7 +84,7 @@ class ForecastOnSeedTests(unittest.TestCase):
         r = api.run_forecast(inputs=known, n=3000, seed=42)
         self.assertIn(r.riskiest_week, (5, 6, 7))
         evals = api.rank_fixes(inputs=known, n=2000, seed=42)
-        plan = evals[0]
+        plan = next(e for e in evals if e.is_plan)
         self.assertTrue(plan.is_plan and plan.meets_target)
         free = [e for e in evals[1:] if e.free and e.kind == "MoveBillToDueDate"]
         from forecast import changes as C
@@ -77,6 +92,35 @@ class ForecastOnSeedTests(unittest.TestCase):
                                         inputs=known, n=2000, seed=42)
         self.assertGreater(all_free.gap_reduction, 0)                 # free fixes shrink the gap ...
         self.assertGreater(all_free.p_shortfall_after, 0.05)          # ... but don't close it
+
+    @STORY_ONLY
+    def test_daily_gaps_seed_story_without_purchases(self):
+        from forecast import api, changes as C
+        known = self.inputs(estimate_purchases=False)
+        r = api.run_forecast(inputs=known, n=3000, seed=42)
+        self.assertTrue(r.needs_action)
+        main = max(r.gaps, key=lambda g: g["expected_shortfall"])
+        start = date.fromisoformat(main["start"])
+        self.assertTrue(24 <= (start - self.seed_day).days <= 35, main["start"])     # Christmas week (week 5)
+        cats = {c.get("category") for c in main["causes"] if c["type"] == "outflow"}
+        self.assertTrue({"wages", "hst"} <= cats, cats)
+        fresh = [c for c in main["causes"] if c["type"] == "inflow" and (c["customer"] or "").startswith("FreshMart")]
+        self.assertTrue(fresh and max(c["amount"] for c in fresh) > 30000, main["causes"])
+        early = [b.bill_id for b in known.bills if b.is_movable and 0 < b.day < b.due_day]
+        ev = api.evaluate_changes(changes=[C.MoveBillToDueDate(i) for i in early], inputs=known, n=3000, seed=42)
+        g = next(x for x in ev.gaps if x["id"] == main["id"])
+        self.assertGreater(g["shortfall_removed"], 0)                                 # free fixes shrink it ...
+        self.assertGreater(g["after"]["p_negative"], known.config.risk_threshold)     # ... but don't close it
+
+    @STORY_ONLY
+    def test_daily_gaps_with_purchases_report(self):
+        from forecast import api
+        r = api.run_forecast(inputs=self.inputs(), n=3000, seed=42)
+        self.assertTrue(r.gaps)
+        longest = max(r.gaps, key=lambda g: g["length_days"])
+        print(f"\n  [with purchases] {len(r.gaps)} gap(s); longest {longest['start']}..{longest['end']} "
+              f"({longest['length_days']} days, risk {longest['p_negative']:.0%}, low p50 {longest['lowest_p50']:,.0f})")
+        self.assertTrue(24 <= (date.fromisoformat(longest["start"]) - self.seed_day).days <= 35)
 
     def test_order_book_for_a_past_date_has_no_future_drafts(self):
         past = self.seed_day - timedelta(days=120)

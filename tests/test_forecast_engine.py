@@ -187,12 +187,16 @@ class LeverTests(unittest.TestCase):
         self.assertAlmostEqual(disc.expected_cost, 800.0, delta=1)          # always accepted: 2% of $40k
         self.assertLessEqual(fin.p_shortfall_after, fin.p_shortfall_before)
 
-    def test_rank_fixes_puts_plan_first_and_plan_meets_target(self):
+    def test_rank_fixes_has_baseline_plan_and_ranking(self):
         evals = api.rank_fixes(inputs=self.inp, n=2000, seed=4)
-        self.assertTrue(evals[0].is_plan)
-        self.assertTrue(evals[0].meets_target)
-        frees = [e for e in evals[1:] if e.free]
-        self.assertTrue(frees and evals[1].free)
+        plan = next(e for e in evals if e.is_plan)
+        base = next(e for e in evals if e.is_baseline)
+        self.assertTrue(plan.meets_target)
+        self.assertEqual(base.p_shortfall_after, base.p_shortfall_before)
+        self.assertEqual([e.rank for e in evals], list(range(1, len(evals) + 1)))
+        keys = [(round(e.p_shortfall_after, 2), round(e.expected_cost, 2)) for e in evals]
+        self.assertEqual(keys, sorted(keys))
+        self.assertTrue(any(e.free and not e.is_baseline for e in evals))
 
     def test_size_facility_hits_target(self):
         out = api.size_facility(inputs=self.inp, kind="overdraft", n=3000, seed=4)

@@ -1,4 +1,8 @@
-"""Verify the seeded database tells the demo story. Reads everything through app/db.py.
+"""Verify the seeded database: healthy baseline (default) or the engineered story (SEED_MODE=story).
+
+Healthy mode: the Monte Carlo forecast must say "monitor" (risk under the threshold) before any
+incident is injected. Story mode: the deterministic projection must show the week-5 gap.
+Reads everything through app/db.py.
 
     python scripts/verify_seed.py
 
@@ -20,7 +24,7 @@ from seed.projection import evaluate_gap, project  # noqa: E402
 
 TABLES = ["customers", "products", "purchase_orders", "invoices", "invoice_lines", "suppliers", "bills",
           "bank_transactions", "bank_balance", "credit_facilities", "emails", "sync_state", "processed_emails",
-          "payment_signals", "forecast_runs", "actions", "event_log"]
+          "payment_signals", "forecast_runs", "actions", "event_log", "incidents"]
 KEYWORDS = re.compile(r"\b(pay|payment|payments|paid|remit|remittance|dispute|disputed|overdue|credit note|cheque|eft)\b",
                       re.IGNORECASE)
 INVOICE_RE = re.compile(r"\bNB-\d{5}\b")
@@ -80,6 +84,36 @@ def main() -> None:
         flag = "  ◀ negative" if r["end_balance"] < 0 else ""
         print(f"  {r['week']:>4}  {str(r['start']):<12}{money(r['inflows']):>12}{money(r['outflows']):>12}"
               f"{money(r['end_balance']):>14}   {money(f['end_balance']):>16}{flag}")
+    mode = db.get_seed_meta().get("mode", "story")
+    if mode != "story":
+        healthy_check(today)
+    else:
+        story_check(base, fixed, bills)
+    emails_section()
+
+
+def healthy_check(today: date) -> None:
+    from forecast import api
+    incidents = db.get_incident_ground_truth()
+    h("HEALTHY BASELINE (Monte Carlo, purchases estimated)")
+    r = api.run_forecast(today, n=3000, seed=42)
+    print(f"  P(below zero on any of 91 days) .. {r.p_shortfall_91d:.1%}  (threshold {r.risk_threshold:.0%})")
+    print(f"  action ........................... {r.action.upper()}   gaps: {len(r.gaps)}")
+    print(f"  lowest daily median balance ...... {money(min(d['p50'] for d in r.daily))}")
+    print(f"  spare cash ....................... {money(r.spare_cash['best_amount'])} on {r.spare_cash['best_date']}")
+    if incidents:
+        print(f"  NOTE: {len(incidents)} injected incident(s) present: the check below applies to the clean baseline "
+              f"(python -m scripts.inject_incidents --clear)")
+        for i in incidents:
+            print(f"     {i['id']}: {i['title']}")
+    ok = r.p_shortfall_91d <= r.risk_threshold
+    if incidents:
+        print("  HEALTHY BASELINE: SKIPPED (incidents present; clear them to check the baseline)")
+    else:
+        print(f"  HEALTHY BASELINE: {'ALL OK' if ok else 'FAILED: risk above threshold before any incident'}")
+
+
+def story_check(base, fixed, bills) -> None:
     ev = evaluate_gap(base, fixed)
     early = [b for b in bills if b["is_movable"] and b["scheduled_pay_date"] < b["due_date"]]
     print(f"\n  free fixes = {len(early)} bills scheduled before their due date, total "
@@ -95,6 +129,9 @@ def main() -> None:
     print(f"  surplus weeks 10–13 ........ min {money(ev['surplus_min'])}, week 13 {money(ev['end_balance'])}")
     print(f"  STORY CONDITIONS: {'ALL OK' if ev['ok'] else 'FAILED: ' + '; '.join(ev['problems'])}")
 
+
+def emails_section() -> None:
+    customers = db.get_customers()
     emails = db.get_emails_for_scoring()
     h("EMAILS")
     cats = Counter(e["gt_category"] for e in emails)

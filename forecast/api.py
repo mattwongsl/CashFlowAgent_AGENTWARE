@@ -13,6 +13,7 @@ from typing import Iterable
 import numpy as np
 
 from forecast import changes as C
+from forecast import gaps as G
 from forecast import metrics as M
 from forecast.config import DEFAULT, MODEL_VERSION, ForecastConfig, config_hash
 from forecast.engine import SimOutput, simulate
@@ -47,6 +48,7 @@ def run_forecast(as_of: date | str | None = None, *, n: int | None = None, seed:
     sim = simulate(inp, n, seed)
     det = simulate(inp, 1, seed, deterministic=True)
     result = summarise(inp, sim, det, seed=seed, buffer=buffer, t0=t0)
+    result.runtime_ms = round((time.perf_counter() - t0) * 1000, 1)
     if save:
         result.run_id = save_result(result, trigger)
     return (result, sim, inp) if return_sim else result
@@ -55,34 +57,52 @@ def run_forecast(as_of: date | str | None = None, *, n: int | None = None, seed:
 def summarise(inp: ForecastInputs, sim: SimOutput, det: SimOutput | None, *, seed: int, buffer: float = 0.0,
               t0: float | None = None) -> ForecastResult:
     cfg = inp.config
-    weekly = M.weekly_table(inp, sim, buffer)
+    daily = M.daily_table(inp, sim, buffer)
+    weekly = M.weekly_table(inp, sim, buffer, daily=daily)
     riskiest = M.riskiest_week(weekly)
     first = next((r["week"] for r in weekly if r["p_shortfall"] > cfg.risk_week_threshold), None)
     inv_drv, bill_drv = M.drivers(inp, sim)
+    p91 = round(float(sim.shortfall.mean()), 4)
+    rd = M.riskiest_day(daily)
+    fd = next((r for r in daily if r["p_shortfall"] > cfg.risk_threshold), None)
+    pick = lambda r: {k: r[k] for k in ("day", "date", "weekday", "p_negative", "p_shortfall", "p50", "p10")} if r else None
+    needs = p91 > cfg.risk_threshold
     return ForecastResult(
         as_of=inp.as_of.isoformat(), n_sims=sim.n, seed=seed, config_hash=config_hash(cfg),
-        model_version=MODEL_VERSION, runtime_ms=round((time.perf_counter() - t0) * 1000, 1) if t0 else 0.0,
+        model_version=MODEL_VERSION, runtime_ms=0.0,
         horizon_weeks=inp.horizon_weeks, start_balance=inp.start_balance, balance_date=inp.balance_date,
         credit_line=inp.credit_line, buffer=buffer, include_future_sales=cfg.include_future_sales,
-        weekly=weekly, p_shortfall=round(float(sim.shortfall.mean()), 4), riskiest_week=riskiest,
+        weekly=weekly, p_shortfall=p91, riskiest_week=riskiest,
         first_risky_week=first, gap=M.gap_profile(inp, sim), facility_needed=M.facility_needed(sim, cfg.shortfall_target),
         cvar_5=M.cvar(sim), expected_gap=round(M.expected_gap(sim), 2), drivers=inv_drv, outflow_drivers=bill_drv,
         spare_cash=M.spare_cash(inp, sim, cfg.shortfall_target),
         deterministic=M.deterministic_weekly(inp, det) if det is not None else [],
-        daily=M.daily_bands(inp, sim, det),
+        daily_bands=M.daily_bands(inp, sim, det),
         lateness=[{**m.describe(cfg), "customer": (inp.customers.get(cid) or {}).get("name")}
                   for cid, m in sorted(inp.models.items())],
-        signals_applied=inp.signals_applied, warnings=inp.warnings, target=cfg.shortfall_target)
+        signals_applied=inp.signals_applied, warnings=inp.warnings, target=cfg.shortfall_target,
+        daily=daily, p_shortfall_91d=p91, p_negative_91d=round(float((sim.min_balance < 0).mean()), 4),
+        riskiest_day=pick(rd), first_risky_day=pick(fd), risk_threshold=cfg.risk_threshold,
+        needs_action=needs, action="act" if needs else "monitor",
+        gaps=G.find_gaps(inp, sim, daily) if needs else [])   # no day can exceed the threshold when p91 doesn't
 
 
 def save_result(result: ForecastResult, trigger: str = "manual") -> int:
+    """forecast_runs row: weekly_summary (unchanged list format) + details (daily rows and gaps, jsonb)."""
     from app import db
     weekly = [{k: r[k] for k in ("week", "start", "end", "low_p10", "low_p50", "low_p90", "end_p50",
                                  "p_negative", "expected_inflow", "expected_outflow")} for r in result.weekly]
-    run_id = db.save_forecast_run(trigger, result.n_sims, result.p_shortfall, result.riskiest_week, weekly)
+    details = {"as_of": result.as_of, "p_shortfall_91d": result.p_shortfall_91d, "needs_action": result.needs_action,
+               "riskiest_day": result.riskiest_day, "first_risky_day": result.first_risky_day,
+               "risk_threshold": result.risk_threshold, "gaps": result.gaps,
+               "daily": [{k: v for k, v in r.items() if k != "event_items"} for r in result.daily]}
+    run_id = db.save_forecast_run(trigger, result.n_sims, result.p_shortfall, result.riskiest_week, weekly,
+                                  details=details)
     db.log_event("forecast", {"run_id": run_id, "as_of": result.as_of, "p_shortfall": result.p_shortfall,
-                              "riskiest_week": result.riskiest_week, "config_hash": result.config_hash,
-                              "model_version": result.model_version, "seed": result.seed})
+                              "riskiest_week": result.riskiest_week, "riskiest_day": (result.riskiest_day or {}).get("date"),
+                              "needs_action": result.needs_action, "n_gaps": len(result.gaps),
+                              "config_hash": result.config_hash, "model_version": result.model_version,
+                              "seed": result.seed})
     return run_id
 
 
@@ -95,10 +115,28 @@ def _gap(sim: SimOutput, q: float) -> float | None:
     return round(float(np.percentile(-sim.credit_line - sim.balance[short].min(axis=1), q)), 2)
 
 
+def _touches(levers: list[C.Lever]) -> dict:
+    inv, bills = [], []
+    for lv in levers:
+        d = lv.describe()
+        if d.get("invoice_id") is not None:
+            inv.append(d["invoice_id"])
+        inv += list(d.get("invoice_ids") or [])
+        if d.get("bill_id") is not None:
+            bills.append(d["bill_id"])
+    return {"invoice_ids": sorted(set(inv)), "bill_ids": sorted(set(bills)),
+            "levers": sorted({type(lv).__name__ for lv in levers})}
+
+
+def _days_below(sim: SimOutput) -> float:
+    return float((sim.balance < -sim.credit_line).sum(axis=1).mean())
+
+
 def _evaluate(base_inp: ForecastInputs, base_sim: SimOutput, levers: list[C.Lever], n: int, seed: int,
-              *, label: str | None = None, kind: str | None = None, is_plan: bool = False) -> ChangeEvaluation:
+              *, label: str | None = None, kind: str | None = None, is_plan: bool = False,
+              windows: list[dict] | None = None) -> ChangeEvaluation:
     after_inp = C.apply_all(base_inp, levers)
-    after = simulate(after_inp, n, seed)
+    after = simulate(after_inp, n, seed) if levers else base_sim
     W = base_inp.horizon_weeks
     pb, pa = float(base_sim.shortfall.mean()), float(after.shortfall.mean())
     wb = (base_sim.balance.reshape(n, W, 7).min(2) < -base_sim.credit_line).mean(0)
@@ -113,6 +151,21 @@ def _evaluate(base_inp: ForecastInputs, base_sim: SimOutput, levers: list[C.Leve
             notes.append("needs supplier agreement")
         if isinstance(lv, C.Overdraft) and "above the current" in lv.label(base_inp):
             notes.append("overdraft above the bank's current limit: needs a bank conversation")
+    if windows is None:
+        windows = G.find_gaps(base_inp, base_sim)
+    per_gap = []
+    for g in windows:
+        before, aft = G.window_stats(base_sim, g["start_day"], g["end_day"]), G.window_stats(after, g["start_day"], g["end_day"])
+        per_gap.append({"id": g["id"], "start": g["start"], "end": g["end"], "before": before, "after": aft,
+                        "risk_removed": round(before["p_negative"] - aft["p_negative"], 4),
+                        "shortfall_removed": round(before["expected_shortfall"] - aft["expected_shortfall"], 2),
+                        "closed": aft["p_negative"] <= base_inp.config.risk_threshold})
+    effect = f"91-day risk {pb:.0%} -> {pa:.0%}" + "".join(
+        f"; {g['start'][5:]}..{g['end'][5:]}: {g['before']['p_negative']:.0%} -> {g['after']['p_negative']:.0%}, "
+        f"avg shortfall ${g['before']['expected_shortfall']:,.0f} -> ${g['after']['expected_shortfall']:,.0f}"
+        + (" (closed)" if g["closed"] else "") for g in per_gap) + (f"; expected cost ${cost:,.0f}" if cost else "")
+    if not levers:
+        label, kind = label or "Do nothing", kind or "baseline"
     return ChangeEvaluation(
         label=label or (levers[0].label(base_inp) if len(levers) == 1 else f"{len(levers)} changes"),
         kind=kind or (type(levers[0]).__name__ if len(levers) == 1 else "combined"),
@@ -125,7 +178,10 @@ def _evaluate(base_inp: ForecastInputs, base_sim: SimOutput, levers: list[C.Leve
         gap_p90_before=_gap(base_sim, 90), gap_p90_after=_gap(after, 90),
         expected_cost=cost, cost_per_pp=round(cost / (removed * 100), 2) if removed >= 0.0005 else None,
         is_plan=is_plan, meets_target=pa <= base_inp.config.shortfall_target,
-        expected_gap_before=round(gb, 2), expected_gap_after=round(ga, 2), gap_reduction=round(gb - ga, 2))
+        expected_gap_before=round(gb, 2), expected_gap_after=round(ga, 2), gap_reduction=round(gb - ga, 2),
+        is_baseline=not levers, p_shortfall_91d_before=round(pb, 4), p_shortfall_91d_after=round(pa, 4),
+        expected_days_below_before=round(_days_below(base_sim), 2), expected_days_below_after=round(_days_below(after), 2),
+        gaps=per_gap, touches=_touches(levers), expected_effect=effect)
 
 
 def evaluate_changes(as_of: date | str | None = None, changes: list[C.Lever] | C.Lever = (), *,
@@ -139,34 +195,66 @@ def evaluate_changes(as_of: date | str | None = None, changes: list[C.Lever] | C
     return _evaluate(inp, simulate(inp, n, seed), levers, n, seed)
 
 
-def candidate_fixes(inp: ForecastInputs, base_sim: SimOutput) -> tuple[list[C.Lever], list[C.Lever]]:
-    """(free, paid) candidate levers generated from the current situation."""
+def candidate_fixes(inp: ForecastInputs, base_sim: SimOutput, gaps: list[dict] | None = None
+                    ) -> tuple[list[C.Lever], list[C.Lever]]:
+    """(free, paid) candidate levers: first those aimed at each gap's causes, then general ones."""
     H = inp.horizon_days
-    free: list[C.Lever] = [C.MoveBillToDueDate(b.bill_id) for b in inp.bills
-                           if b.bill_id is not None and b.is_movable and 0 < b.day < b.due_day and b.day <= H]
-    free += [C.SendReminder(i.invoice_id) for i in inp.invoices
-             if i.kind == "open" and i.forced_day is None and i.status != "disputed" and i.due_day <= 14]
-    inv_drv, _ = M.drivers(inp, base_sim, top=10)
-    pct = float(next((f.get("fee_pct") for f in inp.credit_facilities if f.get("type") == "early_payment_discount"), 0.02) or 0.02)
+    gaps = G.find_gaps(inp, base_sim) if gaps is None else gaps
     open_ids = {i.invoice_id for i in inp.invoices if i.kind == "open" and i.forced_day is None and i.status != "disputed"}
+    free: list[C.Lever] = []
+    paid: list[C.Lever] = []
+    pct = float(next((f.get("fee_pct") for f in inp.credit_facilities if f.get("type") == "early_payment_discount"), 0.02) or 0.02)
+    aimed_inv: list[int] = []
+    for g in gaps:                                                    # aimed at the causes, gap by gap
+        for c in g["causes"]:
+            if c["type"] == "outflow" and c.get("fix") == "MoveBillToDueDate":
+                free.append(C.MoveBillToDueDate(c["bill_id"]))
+            elif c["type"] == "inflow" and c["invoice_id"] in open_ids and c["invoice_id"] not in aimed_inv:
+                aimed_inv.append(c["invoice_id"])
+    free += [C.SendReminder(i) for i in aimed_inv]
+    paid += [C.EarlyPaymentDiscount(i, pct=pct) for i in aimed_inv[:3]]
+    paid += [C.InvoiceFinance([i]) for i in sorted(aimed_inv, key=lambda i: -inp.invoice(i).amount)[:3]]
+    # general candidates (also covers the no-gap case)
+    free += [C.MoveBillToDueDate(b.bill_id) for b in inp.bills
+             if b.bill_id is not None and b.is_movable and 0 < b.day < b.due_day and b.day <= H]
+    free += [C.SendReminder(i.invoice_id) for i in inp.invoices
+             if i.invoice_id in open_ids and i.due_day <= 14]
+    inv_drv, _ = M.drivers(inp, base_sim, top=10)
     at_risk = [d["invoice_id"] for d in inv_drv if d["invoice_id"] in open_ids][:3]
-    paid: list[C.Lever] = [C.EarlyPaymentDiscount(iid, pct=pct) for iid in at_risk]
+    paid += [C.EarlyPaymentDiscount(iid, pct=pct) for iid in at_risk]
     if any(f.get("type") == "overdraft" for f in inp.credit_facilities):
         paid.append(C.Overdraft())
     biggest = sorted((i for i in inp.invoices if i.invoice_id in open_ids), key=lambda i: -i.amount)[:3]
     paid += [C.InvoiceFinance([i.invoice_id]) for i in biggest]
-    return free, paid
+
+    def dedupe(levers):
+        seen, out = set(), []
+        for lv in levers:
+            key = repr(lv.describe())
+            if key not in seen:
+                seen.add(key)
+                out.append(lv)
+        return out
+    return dedupe(free), dedupe(paid)
+
+
+def _rank_key(e: ChangeEvaluation) -> tuple:
+    """Remaining 91-day risk (to the nearest point), then cost, then gap depth ($), then days below the line."""
+    return (round(e.p_shortfall_after, 2), round(e.expected_cost, 2), e.expected_gap_after, e.expected_days_below_after)
 
 
 def rank_fixes(as_of: date | str | None = None, *, n: int | None = None, seed: int = 42, target: float | None = None,
                inputs: ForecastInputs | None = None, config: ForecastConfig | None = None,
                extra_signals: list[dict] | None = None) -> list[ChangeEvaluation]:
-    """Evaluate every sensible fix plus a greedy combined plan.
+    """Evaluate fixes aimed at each gap, combinations, and a greedy plan, all on identical futures.
 
-    Plan: apply all free fixes, then repeatedly add the paid option with the lowest cost per point of
-    risk removed until P(shortfall) <= target; if the pool runs out, size an overdraft to close the
-    rest (flagged if above the bank's current limit). Returned: the plan first, then free fixes by
-    risk removed, then paid fixes by risk removed per dollar.
+    Rows: "Do nothing" (baseline), each single fix, "All free fixes", "All free fixes + <paid option>"
+    for every paid option, and the greedy plan (free fixes, then the paid option, including the bank's
+    existing overdraft, with the lowest cost per point of risk removed until P(shortfall) <= target;
+    if still above, the plan's overdraft limit is raised to close the rest, flagged if above the
+    bank's limit). Every row reports before/after for each baseline gap.
+    Sorted by remaining 91-day risk (nearest point), then cost, then average shortfall ($), then days
+    below the line; `rank` is set from 1. Find the plan with `is_plan`, the baseline with `is_baseline`.
     """
     inp = _inputs(as_of, inputs, horizon_weeks=None, include_future_sales=None, extra_signals=extra_signals,
                   config=config)
@@ -174,17 +262,24 @@ def rank_fixes(as_of: date | str | None = None, *, n: int | None = None, seed: i
     target = cfg.shortfall_target if target is None else target
     n = n or cfg.n_sims
     base = simulate(inp, n, seed)
-    free, paid = candidate_fixes(inp, base)
-    evals_free = [_evaluate(inp, base, [lv], n, seed) for lv in free]
-    evals_paid = [_evaluate(inp, base, [lv], n, seed) for lv in paid]
+    gaps = G.find_gaps(inp, base)
+    ev = lambda base_inp, base_sim, levers, **kw: _evaluate(base_inp, base_sim, levers, n, seed, windows=gaps, **kw)
+    free, paid = candidate_fixes(inp, base, gaps)
+    rows = [ev(inp, base, [])]
+    rows += [ev(inp, base, [lv]) for lv in free]
+    rows += [ev(inp, base, [lv]) for lv in paid]
+    if len(free) > 1:
+        rows.append(ev(inp, base, list(free), label="All free fixes", kind="combined"))
+    for lv in paid:
+        rows.append(ev(inp, base, list(free) + [lv], label=f"All free fixes + {lv.label(inp)}", kind="combined"))
 
     plan: list[C.Lever] = list(free)
     steps = [{"step": "all free fixes", "levers": len(free)}]
     current_inp = C.apply_all(inp, plan)
     current = simulate(current_inp, n, seed)
-    pool = [lv for lv in paid if not isinstance(lv, C.Overdraft)]
+    pool = list(paid)                       # incl. the bank's existing overdraft: often the cheapest option
     while current.shortfall.mean() > target and pool:
-        trials = [(lv, _evaluate(current_inp, current, [lv], n, seed)) for lv in pool]
+        trials = [(lv, _evaluate(current_inp, current, [lv], n, seed, windows=gaps)) for lv in pool]
         trials = [(lv, e) for lv, e in trials if e.risk_removed > 0.001 or e.gap_reduction > 1.0]
         if not trials:
             break
@@ -200,19 +295,23 @@ def rank_fixes(as_of: date | str | None = None, *, n: int | None = None, seed: i
         steps.append({"step": lv.label(inp), "p_shortfall_after": round(float(current.shortfall.mean()), 4),
                       "cost": e.expected_cost})
     if current.shortfall.mean() > target:
-        size = _size_overdraft(current, target)
-        if size > 0:
-            od = C.Overdraft(limit=float(np.ceil(size / 1000) * 1000))
+        extra = _size_overdraft(current, target)
+        if extra > 0:
+            # one overdraft in the plan: raise the existing one's limit instead of stacking a second
+            have = [lv for lv in plan if isinstance(lv, C.Overdraft)]
+            base_limit = sum(lv._params(inp)[0] for lv in have)
+            plan = [lv for lv in plan if not isinstance(lv, C.Overdraft)]
+            od = C.Overdraft(limit=float(np.ceil((base_limit + extra) / 1000) * 1000))
             plan.append(od)
-            current_inp = od.apply(current_inp)
             steps.append({"step": od.label(inp), "p_shortfall_after": target})
-    plan_eval = _evaluate(inp, base, plan, n, seed, label="Recommended plan", kind="plan", is_plan=True)
+    plan_eval = ev(inp, base, plan, label="Recommended plan", kind="plan", is_plan=True)
     plan_eval.steps = steps
     plan_eval.notes = [lv.label(inp) for lv in plan]
-    evals_free.sort(key=lambda e: (-e.risk_removed, -e.gap_reduction))
-    evals_paid.sort(key=lambda e: (-(e.risk_removed / e.expected_cost if e.expected_cost > 0 else e.risk_removed * 1e9),
-                                   -(e.gap_reduction / e.expected_cost if e.expected_cost > 0 else e.gap_reduction)))
-    return [plan_eval] + evals_free + evals_paid
+    rows.append(plan_eval)
+    rows.sort(key=_rank_key)
+    for k, r in enumerate(rows, start=1):
+        r.rank = k
+    return rows
 
 
 def _size_overdraft(sim: SimOutput, target: float) -> float:

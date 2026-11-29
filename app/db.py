@@ -459,10 +459,12 @@ def get_signals_for_invoice(invoice_id: int) -> list[Row]:
 
 
 def save_forecast_run(trigger: str, n_simulations: int, shortfall_probability: float, worst_week: int | None,
-                      weekly_summary: list[Row]) -> int:
-    """Store a forecast run; returns its id."""
+                      weekly_summary: list[Row], details: Row | None = None) -> int:
+    """Store a forecast run; returns its id. `details` (optional, jsonb): daily rows, gaps, headline."""
     row = {"trigger": trigger, "n_simulations": n_simulations, "shortfall_probability": shortfall_probability,
            "worst_week": worst_week, "weekly_summary": weekly_summary}
+    if details is not None:
+        row["details"] = details
     return client().table("forecast_runs").insert(row).execute().data[0]["id"]
 
 
@@ -518,6 +520,23 @@ def save_generated_draft(action: Row, body: str) -> bool:
 
 def log_event(step: str, details: dict[str, Any]) -> None:
     client().table("event_log").insert({"step": step, "details": details}).execute()
+
+
+def get_agent_control(key: str) -> Row:
+    """Operator control value (e.g. 'kill_switch'); {} when unset."""
+    rows = client().table("agent_control").select("value").eq("key", key).limit(1).execute().data
+    return (rows[0]["value"] or {}) if rows else {}
+
+
+def set_agent_control(key: str, value: Row) -> None:
+    client().table("agent_control").upsert({"key": key, "value": value,
+                                            "updated_at": datetime.now(timezone.utc).isoformat()},
+                                           on_conflict="key").execute()
+
+
+def get_events(after_id: int = 0, limit: int = 200) -> list[Row]:
+    """event_log rows with id > after_id, oldest first (live monitor / audit replay)."""
+    return (client().table("event_log").select("*").gt("id", after_id).order("id").limit(limit).execute().data or [])
 
 
 # ----------------------------------------------------------------------------- forecast inputs (read-only)
@@ -628,6 +647,21 @@ def count_rows(table: str) -> int:
 def get_emails_for_scoring() -> list[Row]:
     """ALL emails INCLUDING ground truth. For verify/scoring scripts only — never the agent."""
     return _all(client().table("emails").select("*").order("received_at").order("id"))
+
+
+def get_seed_meta() -> Row:
+    """How the database was seeded: {"mode": "healthy"|"story", "today": ..., "seed": 42} ({} if unknown)."""
+    rows = client().table("seed_meta").select("value").eq("key", "seed").limit(1).execute().data
+    return (rows[0]["value"] or {}) if rows else {}
+
+
+def get_incident_ground_truth(as_of: date | str | None = None) -> list[Row]:
+    """GROUND TRUTH of injected incidents (scoring / demo oracle only). NEVER call from agent code:
+    the agent must discover incidents from the emails, bills and orders they create."""
+    q = client().table("incidents").select("*").order("id")
+    if as_of is not None:
+        q = q.lte("as_of", _iso(as_of))
+    return _all(q)
 
 
 def get_customer_payment_stats() -> list[Row]:

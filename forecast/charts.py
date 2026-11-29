@@ -1,7 +1,7 @@
 """Presentation-ready PNG charts (matplotlib, no display needed). Saved to out/charts/ by default."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import matplotlib
@@ -29,40 +29,70 @@ def _k(x, _pos=None):
 
 
 def _dates(r: ForecastResult):
-    return [date.fromisoformat(d) for d in r.daily["dates"]]
+    return [date.fromisoformat(d["date"]) for d in r.daily]
 
 
 def _fan(ax, r: ForecastResult, color=BLUE, light=LIGHT, label="median", alpha=1.0):
     x = _dates(r)
-    ax.fill_between(x, r.daily["p5"], r.daily["p95"], color=light, alpha=0.35 * alpha, lw=0, label="5–95% of futures")
-    ax.fill_between(x, r.daily["p25"], r.daily["p75"], color=light, alpha=0.75 * alpha, lw=0, label="25–75%")
-    ax.plot(x, r.daily["p50"], color=color, lw=2, label=label)
+    col = lambda k: [d[k] for d in r.daily]
+    ax.fill_between(x, col("p5"), col("p95"), color=light, alpha=0.35 * alpha, lw=0, label="5–95% of futures")
+    ax.fill_between(x, col("p25"), col("p75"), color=light, alpha=0.75 * alpha, lw=0, label="25–75%")
+    ax.plot(x, col("p50"), color=color, lw=2, label=label)
+
+
+def _shade_gaps(ax, r: ForecastResult, label_y: float | None = None, step: float = 0.0):
+    """Shade each gap; labels alternate between two heights so neighbouring gaps don't overlap."""
+    for k, g in enumerate(r.gaps):
+        a, b = date.fromisoformat(g["start"]), date.fromisoformat(g["end"])
+        ax.axvspan(a, b + timedelta(days=1), color=RED, alpha=0.09, lw=0)
+        y = (label_y if label_y is not None else ax.get_ylim()[1]) - (k % 2) * step
+        low = g["lowest_p50"] or 0
+        when = f"{a:%b %-d}" if a == b else f"{a:%b %-d}–{b:%b %-d}"
+        ax.text(a, y, f" {g['id']}: {when}\n {g['p_negative']:.0%} risk, median low {'−' if low < 0 else ''}${abs(low) / 1000:,.0f}k",
+                fontsize=7.5, color=RED, va="top")
 
 
 def fan_chart(r: ForecastResult, path: str | Path | None = None, title: str | None = None) -> Path:
     fig, ax = plt.subplots(figsize=(11, 5.2))
     _fan(ax, r)
     x = _dates(r)
-    if r.daily.get("deterministic"):
-        ax.plot(x, r.daily["deterministic"], color=GREY, lw=1.3, ls="--", label="single 'typical' path")
+    if r.daily_bands.get("deterministic"):
+        ax.plot(x, r.daily_bands["deterministic"], color=GREY, lw=1.3, ls="--", label="single 'typical' path")
     ax.axhline(0, color=RED, lw=1)
     if r.credit_line:
         ax.axhline(-r.credit_line, color=RED, lw=1, ls=":", label=f"credit line -${r.credit_line:,.0f}")
-    if r.riskiest_week:
-        w = r.weekly[r.riskiest_week - 1]
-        ax.axvspan(date.fromisoformat(w["start"]), date.fromisoformat(w["end"]), color=RED, alpha=0.08,
-                   label=f"riskiest week ({r.riskiest_week})")
+    if r.gaps:
+        ax.plot([], [], color=RED, alpha=0.2, lw=8, label="cash gap (daily risk > threshold)")
     lo = ax.get_ylim()[0]
-    for m in r.daily.get("markers", []):
+    for m in r.daily_bands.get("markers", []):
         name, col = MARK.get(m["category"], (m["category"], GREY))
         ax.plot([date.fromisoformat(m["date"])], [lo], marker="|", ms=12, color=col)
     for cat, (name, col) in MARK.items():
         ax.plot([], [], marker="|", ls="", ms=10, color=col, label=name)
     ax.yaxis.set_major_formatter(_k)
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
-    _style(ax, title or f"Bank balance, next {r.horizon_weeks} weeks (as of {r.as_of}) — P(run out of cash) {r.p_shortfall:.0%}")
-    ax.legend(loc="upper left", fontsize=8, ncol=3, frameon=False)
+    _style(ax, title or f"Bank balance, next {7 * r.horizon_weeks} days (as of {r.as_of}) — P(below zero on some day) {r.p_shortfall_91d:.0%}")
+    ax.legend(loc="upper center", fontsize=8, ncol=5, frameon=False, bbox_to_anchor=(0.5, -0.07))
+    hi = ax.get_ylim()[1]
+    ax.set_ylim(top=hi + (hi - lo) * 0.22)
+    _shade_gaps(ax, r, label_y=hi + (hi - lo) * 0.21, step=(hi - lo) * 0.1)
     return _save(fig, path or OUT / "fan.png")
+
+
+def daily_risk_chart(r: ForecastResult, path: str | Path | None = None) -> Path:
+    """P(balance below zero) for each of the 91 days, with the action threshold and detected gaps."""
+    fig, ax = plt.subplots(figsize=(11, 3.8))
+    x = _dates(r)
+    p = [d["p_shortfall"] for d in r.daily]
+    ax.bar(x, p, width=0.9, color=[RED if v > r.risk_threshold else LIGHT for v in p])
+    ax.axhline(r.risk_threshold, color=GREY, ls="--", lw=1, label=f"action threshold {r.risk_threshold:.0%}")
+    ax.set_ylim(0, 1.3)
+    ax.yaxis.set_major_formatter(lambda v, _p: f"{v:.0%}")
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+    _shade_gaps(ax, r, label_y=1.29, step=0.13)
+    _style(ax, f"Chance the balance is below zero, day by day — any day in 91: {r.p_shortfall_91d:.0%}")
+    ax.legend(loc="upper right", fontsize=8, frameon=False, bbox_to_anchor=(1, 0.75))
+    return _save(fig, path or OUT / "daily_risk.png")
 
 
 def shortfall_bars(r: ForecastResult, path: str | Path | None = None, threshold: float = 0.10) -> Path:
