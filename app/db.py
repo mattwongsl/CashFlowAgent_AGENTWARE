@@ -480,6 +480,13 @@ def update_action_status(action_id: int, status: str) -> None:
     client().table("actions").update({"status": status}).eq("id", action_id).execute()
 
 
+def get_recent_actions(days: int = 7) -> list[Row]:
+    """Actions created in the last `days` days (guardrail limits: reminders per invoice, discount budget)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    return [_num(r, "cost") for r in _all(client().table("actions")
+            .select("id, type, target_type, target_id, cost, status, created_at").gte("created_at", since).order("id"))]
+
+
 def get_action(action_id: int) -> Row | None:
     rows = client().table("actions").select("*").eq("id", action_id).limit(1).execute().data
     return rows[0] if rows else None

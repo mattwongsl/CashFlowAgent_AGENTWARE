@@ -1,0 +1,22 @@
+{
+  "_comment": "What the agent may do on its own. Edit the numbers; the code enforces them. Anything not listed needs owner approval.",
+  "auto": {
+    "move_bill_to_due_date": "free and reversible: pay a bill on its due date instead of early",
+    "forecast": "read-only",
+    "draft": "internal drafts are never sent by themselves"
+  },
+  "reminder": {
+    "auto": true,
+    "max_per_invoice": 1,
+    "window_days": 7,
+    "known_address_only": true
+  },
+  "discount_offer": {
+    "auto_max_pct": 0.02,
+    "auto_max_amount": 500,
+    "weekly_budget": 1000,
+    "known_address_only": true
+  },
+  "needs_approval": ["overdraft", "invoice_finance", "defer_bill", "pay", "payment", "delete", "overwrite",
+                     "deploy", "send_new_address", "custom_change", "borrow"]
+}

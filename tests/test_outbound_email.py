@@ -13,6 +13,7 @@ class MemoryDB:
 
     def get_unpaid_invoices(self): return [dict(self.invoice)]
     def get_customer(self, customer_id): return {"ap_email": "ap@example.com"}
+    def get_recent_actions(self, days): return []
     def save_action(self, run, kind, target_type, target_id, status, **kw):
         action_id = len(self.actions) + 1
         self.actions[action_id] = {"id": action_id, "forecast_run_id": run, "type": kind,

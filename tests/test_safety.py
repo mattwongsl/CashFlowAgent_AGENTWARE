@@ -94,8 +94,11 @@ class GuardrailTests(AuditToTempFile):
     def test_approved_action_is_allowed_and_reversible_needs_no_approval(self):
         guardrails.require_approval("send_email", "invoice", 7, approved_actions=[
             {"type": "send_email", "target_type": "invoice", "target_id": 7, "status": "approved"}])
-        guardrails.require_approval("reschedule_bill", "bill", 3, approved_actions=[])
-        self.assertEqual([s["step"] for s in self.steps()][-2:], ["guardrail.allowed", "guardrail.allowed"])
+        guardrails.require_approval("reschedule_bill", "bill", 3, approved_actions=[],
+                                    new_date="2026-12-20", due_date="2026-12-20")
+        last = self.steps()[-1]
+        self.assertEqual((last["step"], last["allowed"]), ("guardrail.decision", True))   # automatic under the policy
+        self.assertIn("guardrail.allowed", [s["step"] for s in self.steps()])              # the owner-approved send
 
     def test_approval_for_another_target_does_not_count(self):
         with self.assertRaises(PermissionError):
