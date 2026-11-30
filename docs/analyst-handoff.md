@@ -102,7 +102,20 @@ changed snapshot has a new case key, so the executor should recheck older
 proposals before taking action.
 
 The model gets up to 40 tool calls by default. A small bundle can run missing
-free comparisons inside a single tool call. If the run still ends incomplete,
+free comparisons inside a single tool call. It can compare up to four selected
+plans through `test_plans`, with the free plans first. Decide on dependent
+comparisons after seeing the earlier results. The model gets more detail on
+recent comparisons and keeps older plans in context by their risk, cost,
+remaining gaps, and conditional outcomes. The saved report retains the detailed
+trace.
+
+If Adaption returns HTTP 429, the report records any retry delay it supplied.
+The simulator can still hand over a plan that has enough evidence and meets
+the risk limit. When the case remains incomplete, retry the same event after
+the provider quota recovers. The request counter and the inference quota can
+behave independently.
+
+If the model reaches its tool-call cap without a recommendation,
 `investigation_progress` shows how many plans were tested and how many evidence
 checks completed. Retry the same event with `--max-tool-calls 50` if the case
 needs more exploration.

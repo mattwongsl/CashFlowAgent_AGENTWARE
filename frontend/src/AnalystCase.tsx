@@ -77,7 +77,12 @@ export function AnalystCase({data}: {data: AnalystCaseResult}) {
   const status = current?.decision === 'rejected' ? 'rejected'
     : current?.actions.length && current.actions.every(action => action.status === 'done') ? 'done'
     : current?.decision === 'approved' ? 'approved' : plan?.status ?? report.investigation_status ?? report.status;
-  const simulations = report.trace.filter(row => row.tool.startsWith('test_') && !row.result.error);
+  const simulations = report.trace.flatMap(({tool, result}) => {
+    if (tool === 'test_plans' && Array.isArray(result.plans)) {
+      return result.plans.map(object).filter(plan => !plan.error).map(plan => ({tool: 'test_fixes', result: plan}));
+    }
+    return tool.startsWith('test_') && !result.error ? [{tool, result}] : [];
+  });
   return <section className="panel analyst-case" aria-labelledby="analyst-title">
     <div className="section-head">
       <div><h2 id="analyst-title">Cash-risk investigation</h2><p className="muted">Business date {report.baseline.as_of}</p></div>

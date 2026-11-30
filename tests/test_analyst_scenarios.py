@@ -177,6 +177,43 @@ class AnalystScenarioTest(unittest.TestCase):
             "free_comparison_complete": False, "evidence_checks": 0,
         })
 
+    def test_one_model_call_compares_plans_and_preserves_handoff_after_a_429(self):
+        def respond(messages):
+            outputs = [message for message in messages if message.get("type") == "function_call_output"]
+            if not outputs:
+                gap = json.loads(messages[0]["content"])["forecast"]["gaps"][0]
+                name, arguments = "inspect_gap", {"gap_id": gap["id"]}
+            elif len(outputs) == 1:
+                name, arguments = "test_plans", {"plans": [
+                    {"bill_ids": [304]},
+                    {"bill_ids": [306]},
+                    {"bill_ids": [304, 306]},
+                    {"bill_ids": [304, 306], "overdraft_limit": 3000},
+                ]}
+            else:
+                raise analyst.AdaptionRateLimitError(analyst.DEFAULT_MODEL, 60)
+            return {"output": [{"type": "function_call", "name": name, "call_id": name,
+                                "arguments": json.dumps(arguments)}]}
+
+        result = run_scenario("mixed", respond)
+        self.assertEqual(len(result["trace"]), 2)
+        tests = result["trace"][1]["result"]["plans"]
+        self.assertEqual(len(tests), 4)
+        self.assertEqual([test["test_id"] for test in tests], [1, 2, 3, 4])
+        self.assertEqual(result["provider_limit"]["retry_after_seconds"], 60)
+        self.assertNotIn("investigation_status", result)
+        self.assertEqual(result["recommendation"]["status"], "awaiting_approval")
+        self.assertEqual(result["recommendation"]["selection_source"], "simulator_at_provider_limit")
+
+    def test_provider_limit_without_a_verified_plan_keeps_the_case_retryable(self):
+        def respond(_):
+            raise analyst.AdaptionRateLimitError(analyst.DEFAULT_MODEL, 60)
+
+        result = run_scenario("mixed", respond)
+        self.assertEqual(result["investigation_status"], "provider_error")
+        self.assertEqual(result["investigation_progress"]["valid_plan_tests"], 0)
+        self.assertNotIn("recommendation", result)
+
 
 if __name__ == "__main__":
     print(json.dumps({case: run_scenario(case) for case in ("free", "mixed", "unresolved")}, indent=2))
