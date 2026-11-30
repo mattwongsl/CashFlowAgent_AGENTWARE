@@ -67,6 +67,28 @@ class DeepSeekExtractorTests(unittest.TestCase):
             self.assertEqual(extractor.model, 'deepseek-v4-flash')
             extractor.client.http.close()
 
+    def test_accepts_base_url_and_rejects_unsafe_url(self):
+        values = {'DRAFT_LLM_ENDPOINT': 'https://provider.example/api/v1/', 'DRAFT_LLM_API_KEY': 'draft-key',
+                  'DRAFT_LLM_MODEL': 'deepseek-v4-flash', 'ADAPTION_API_KEY': '', 'ADAPTION_BASE_URL': ''}
+        with patch.dict(os.environ, values, clear=False):
+            extractor = DeepSeekExtractor()
+            self.assertEqual(extractor.client.base_url, 'https://provider.example/api/v1')
+            extractor.client.http.close()
+        for url in ('http://provider.example/v1', 'https://user:password@provider.example/v1',
+                    'https://provider.example/v1?api_key=secret', 'https://YOUR_PROVIDER_CHAT_COMPLETIONS_ENDPOINT'):
+            with self.subTest(url=url), patch.dict(os.environ, {**values, 'DRAFT_LLM_ENDPOINT': url}, clear=False):
+                with self.assertRaises(RuntimeError): DeepSeekExtractor()
+
+    def test_extraction_override_uses_adaption_credentials(self):
+        values = {'EMAIL_EXTRACTION_BASE_URL': 'https://api.prod.adaptionlabs.ai/api/v1',
+                  'ADAPTION_API_KEY': 'adaption-key', 'DRAFT_LLM_ENDPOINT': 'invalid-placeholder',
+                  'DRAFT_LLM_API_KEY': 'different-key'}
+        with patch.dict(os.environ, values, clear=False):
+            extractor = DeepSeekExtractor()
+            self.assertEqual(extractor.client.base_url, values['EMAIL_EXTRACTION_BASE_URL'])
+            self.assertEqual(extractor.client.api_key, 'adaption-key')
+            extractor.client.http.close()
+
     @patch('app.email_pipeline.service.audit')
     @patch('app.email_pipeline.service._killed', return_value=False)
     @patch('app.email_pipeline.service.filter_email', return_value=SimpleNamespace(passed_filter=True, reason='financial'))

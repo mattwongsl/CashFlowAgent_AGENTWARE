@@ -35,8 +35,11 @@ the configured Adaption Labs API when the processing command is run. Usage may i
    This command writes processing outcomes, calls DeepSeek for filter candidates,
    and may incur costs. Use the existing filter preview first if desired.
 
-The default extraction model is `deepseek-v4-flash`. If `DRAFT_LLM_ENDPOINT`
-is configured, extraction uses that HTTPS chat-completions endpoint and
+The default extraction model is `deepseek-v4-flash`. An optional
+`EMAIL_EXTRACTION_BASE_URL` takes priority and uses `ADAPTION_API_KEY` (or the
+draft key). Otherwise, if `DRAFT_LLM_ENDPOINT`
+is configured, extraction accepts either an HTTPS API base URL or the full
+chat-completions endpoint and uses
 `DRAFT_LLM_API_KEY` (falling back to `ADAPTION_API_KEY`). Otherwise it uses
 `ADAPTION_BASE_URL` and `ADAPTION_API_KEY` (falling back to the draft key).
 The model is selected in order from `EMAIL_EXTRACTION_MODEL`,

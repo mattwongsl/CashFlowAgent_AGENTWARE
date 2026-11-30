@@ -170,7 +170,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 def default_allowlist() -> set[str]:
     hosts = {"generativelanguage.googleapis.com", "127.0.0.1", "localhost", "::1"}
-    for var in ("SUPABASE_URL", "SUPABASE_DB_URL", "ADAPTION_BASE_URL", "DRAFT_LLM_ENDPOINT"):
+    for var in ("SUPABASE_URL", "SUPABASE_DB_URL", "ADAPTION_BASE_URL", "DRAFT_LLM_ENDPOINT", "EMAIL_EXTRACTION_BASE_URL"):
         h = urlparse(os.getenv(var) or "").hostname
         if h:
             hosts.add(h)

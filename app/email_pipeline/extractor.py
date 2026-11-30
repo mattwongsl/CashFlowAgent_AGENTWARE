@@ -17,16 +17,21 @@ class DeepSeekExtractor:
     def __init__(self, model: str | None = None, *, client=None):
         load_dotenv()
         selected = model or os.getenv('EMAIL_EXTRACTION_MODEL') or os.getenv('DRAFT_LLM_MODEL') or os.getenv('ADAPTION_MODEL') or DEFAULT_MODEL
-        endpoint = os.getenv('DRAFT_LLM_ENDPOINT')
+        extraction_base = os.getenv('EMAIL_EXTRACTION_BASE_URL')
+        endpoint = extraction_base or os.getenv('DRAFT_LLM_ENDPOINT')
         base = os.getenv('ADAPTION_BASE_URL') or None
         key = os.getenv('ADAPTION_API_KEY') or os.getenv('DRAFT_LLM_API_KEY')
         if endpoint:
             parsed = urlparse(endpoint)
             if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
-                    or parsed.query or parsed.fragment or not parsed.path.rstrip('/').endswith('/chat/completions')):
-                raise RuntimeError('DRAFT_LLM_ENDPOINT must be an HTTPS chat completions endpoint')
-            base = endpoint.rstrip('/')[:-len('/chat/completions')]
-            key = os.getenv('DRAFT_LLM_API_KEY') or os.getenv('ADAPTION_API_KEY')
+                    or parsed.query or parsed.fragment):
+                raise RuntimeError('Email extraction endpoint must be an HTTPS base URL or chat-completions URL without credentials or query parameters')
+            if 'your_provider' in parsed.hostname.lower() or 'your-provider' in parsed.hostname.lower():
+                raise RuntimeError('Email extraction endpoint contains an example placeholder; configure your provider URL')
+            base = endpoint.rstrip('/')
+            if base.endswith('/chat/completions'):
+                base = base[:-len('/chat/completions')]
+            key = (os.getenv('ADAPTION_API_KEY') or os.getenv('DRAFT_LLM_API_KEY')) if extraction_base else (os.getenv('DRAFT_LLM_API_KEY') or os.getenv('ADAPTION_API_KEY'))
         self.client = client or AdaptionClient(model=selected, api_key=key, base_url=base)
         self.model = selected
         self.last_usage = {}
