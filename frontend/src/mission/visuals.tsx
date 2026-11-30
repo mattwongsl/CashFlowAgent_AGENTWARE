@@ -49,24 +49,33 @@ export function RiskDial({risk, threshold = .1, after}: {risk: number | null | u
   const shown = typeof after === 'number' ? after : risk;
   const hot = typeof shown === 'number' && shown > threshold;
   const color = hot ? '#ff6b3d' : '#c6f45e';
-  const tick = (t: number) => { const a = (135 + 270 * t) * Math.PI / 180; return [100 + 90 * Math.cos(a), 100 + 90 * Math.sin(a), 100 + 70 * Math.cos(a), 100 + 70 * Math.sin(a)]; };
-  const [x1, y1, x2, y2] = tick(Math.min(threshold, 1));
-  return <div style={{position: 'relative', width: 200, height: 200, margin: '0 auto'}}>
-    <svg viewBox="0 0 200 200" width={200} height={200} style={{transform: 'rotate(0deg)'}}>
+  const at = (t: number, rad: number) => { const a = (135 + 270 * t) * Math.PI / 180; return [110 + rad * Math.cos(a), 110 + rad * Math.sin(a)]; };
+  const lim = Math.min(threshold, 1);
+  const [lx1, ly1] = at(lim, 85), [lx2, ly2] = at(lim, 96), [tx, ty] = at(lim, 106);
+  const knobX = useTransform(spring, v => at(Math.min(1, Math.max(0, v)), r)[0]);
+  const knobY = useTransform(spring, v => at(Math.min(1, Math.max(0, v)), r)[1]);
+  return <div style={{position: 'relative', width: 220, height: 220, margin: '0 auto'}}>
+    <svg viewBox="0 0 220 220" width={220} height={220} style={{overflow: 'visible'}}>
       <defs><filter id="g"><feGaussianBlur stdDeviation="4"/></filter></defs>
-      <circle cx="100" cy="100" r={r} fill="none" stroke="rgba(255,255,255,.07)" strokeWidth="10"
-        strokeDasharray={`${c * arc} ${c}`} transform="rotate(135 100 100)" strokeLinecap="round"/>
-      <motion.circle cx="100" cy="100" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
-        style={{strokeDasharray: dash}} transform="rotate(135 100 100)" filter="url(#g)" opacity={.55}/>
-      <motion.circle cx="100" cy="100" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
-        style={{strokeDasharray: dash}} transform="rotate(135 100 100)"/>
-      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ecebe6" strokeWidth="2"/>
+      <circle cx="110" cy="110" r={r} fill="none" stroke="rgba(255,255,255,.07)" strokeWidth="10"
+        strokeDasharray={`${c * arc} ${c}`} transform="rotate(135 110 110)" strokeLinecap="round"/>
+      <motion.circle cx="110" cy="110" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
+        style={{strokeDasharray: dash}} transform="rotate(135 110 110)" filter="url(#g)" opacity={.55}/>
+      <motion.circle cx="110" cy="110" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
+        style={{strokeDasharray: dash}} transform="rotate(135 110 110)"/>
+      {/* the owner's limit: a notch outside the ring, labelled */}
+      <line x1={lx1} y1={ly1} x2={lx2} y2={ly2} stroke="rgba(236,235,230,.75)" strokeWidth="2" strokeLinecap="round"/>
+      <text x={tx} y={ty} fill="rgba(236,235,230,.6)" fontSize="9" fontFamily="JetBrains Mono, monospace"
+        textAnchor={tx < 110 ? 'end' : 'start'} dominantBaseline="middle">{Math.round(threshold * 100)}% limit</text>
+      {/* where the risk actually is */}
+      <motion.circle r="7.5" fill={color} style={{cx: knobX, cy: knobY}} filter="url(#g)" opacity={.8}/>
+      <motion.circle r="5" fill="#0b0d10" stroke={color} strokeWidth="2.5" style={{cx: knobX, cy: knobY}}/>
     </svg>
     <div style={{position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center'}}>
       <div>
         <div className="big" style={{color}}><Num value={shown} format={v => `${(v * 100).toFixed(1)}%`}/></div>
         <div className="eyebrow" style={{marginTop: 8, fontSize: 9, letterSpacing: '.12em'}}>chance of running out</div>
-        <div className="mono faint" style={{marginTop: 3, fontSize: 10.5}}>limit {Math.round(threshold * 100)}% · 91 days</div>
+        <div className="mono faint" style={{marginTop: 3, fontSize: 10.5}}>next 91 days</div>
       </div>
     </div>
   </div>;

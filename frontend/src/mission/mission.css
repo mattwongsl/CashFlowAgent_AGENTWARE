@@ -164,3 +164,11 @@
 }
 .mc .kill { white-space: nowrap; flex-shrink: 0; }
 .mc .topbar .tabs { flex-shrink: 1; min-width: 0; }
+
+/* top bar: brand | tabs centred | status + kill switch */
+.mc .topbar { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 20px; height: 64px; }
+.mc .topbar .right { display: flex; align-items: center; justify-content: flex-end; gap: 18px; min-width: 0; }
+.mc .topbar .tabs { gap: 4px; padding: 4px; justify-self: center; }
+.mc .topbar .tab { padding: 8px 20px; font-size: 13.5px; letter-spacing: -.005em; }
+@media (max-width: 1100px) { .mc .topbar { gap: 12px; } .mc .topbar .tab { padding: 7px 13px; } }
+@media (max-width: 760px) { .mc .topbar { grid-template-columns: auto minmax(0,1fr) auto; } .mc .topbar .tabs { justify-self: start; } }

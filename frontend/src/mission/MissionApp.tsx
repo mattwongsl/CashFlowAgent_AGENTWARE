@@ -79,9 +79,10 @@ function Shell({onBadKey}: {onBadKey: () => void}) {
               {on && <motion.span layoutId="pill" className="pill" transition={{type: 'spring', stiffness: 400, damping: 32}}/>}{l}</NavLink>;
           })}
         </div></LayoutGroup>
-        <div className="spacer"/>
+        <div className="right">
         <div className="live"><span className={`dot ${state?.kill_switch?.on ? 'red' : ''}`}/>{state ? `books to ${shortDate(state.business_date)} · ${money(state.balance)}` : stateErr ? 'API not reachable on :8000' : 'connecting…'}</div>
         <KillSwitch on={!!state?.kill_switch?.on}/>
+        </div>
       </div>
       <AnimatePresence mode="wait">
         <motion.div key={loc.pathname} initial={{opacity: 0, y: 10}} animate={{opacity: 1, y: 0}} exit={{opacity: 0, y: -6}} transition={{duration: .35}}>

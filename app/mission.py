@@ -261,6 +261,15 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
             new_emails: list[str] = []
             if inject and (scenario or random_n):
                 from seed import incidents as I
+                # each demo starts from the healthy books: drop problems injected by earlier runs
+                # (only the injected rows; the audit trail of earlier runs stays)
+                from db.connection import get_connection
+                from db.reset import remove_incidents
+                with get_connection() as conn:
+                    cleared = remove_incidents(conn)
+                if cleared:
+                    _event(m, "mission.warning", reason=f"Cleared {cleared} problem(s) injected by an earlier run, "
+                                                        "so this run starts from the healthy books.")
                 incs = (I.inject(I.SCENARIOS[scenario], seed=seed) if scenario else I.inject_random(random_n, seed))
                 for inc in incs:
                     arrives = ([{"kind": "email", "from": e["from_address"], "subject": e["subject"]} for e in inc.emails]
