@@ -5,15 +5,31 @@ from dashboard_api import repository
 
 class RepositoryTests(unittest.TestCase):
     @patch('dashboard_api.repository.db')
+    @patch('dashboard_api.repository.records')
+    def test_outbound_history_distinguishes_accepted_from_unconfirmed(self, records, db):
+        records.return_value = [
+            {'source': 'outbound_gmail', 'thread_id': 'action:7', 'labels': ['gmail_accepted'], 'received_at': '2026-01-01'},
+            {'source': 'outbound_gmail', 'thread_id': 'action:8', 'labels': ['submission_pending'], 'received_at': '2026-01-01'},
+            {'source': 'seed', 'thread_id': '', 'labels': []},
+        ]
+        db.get_action.side_effect = [{'type': 'reminder', 'target_type': 'invoice', 'target_id': 9, 'plan_id': 'p'}, None]
+        db.get_cash_risk_case.return_value = {'recommendation': {'rationale': 'Reduce the shortfall'}}
+        rows = repository.outbound_emails(date(2026, 1, 2))
+        self.assertEqual([x['status'] for x in rows], ['accepted by Gmail', 'outcome unconfirmed'])
+        self.assertEqual(rows[0]['reason'], 'Reduce the shortfall')
+
+    @patch('dashboard_api.repository.db')
     def test_analyst_case_returns_published_report_and_current_approval(self, db):
         day = date(2026, 1, 2)
         report = {'recommendation': {'plan_id': 'plan-1', 'status': 'awaiting_approval'}, 'action_ids': [5]}
         db.get_latest_cash_risk_case.return_value = report
         decision = {'decision': 'approved', 'decided_at': '2026-01-03T00:00:00Z'}
         action = {'id': 5, 'status': 'approved', 'type': 'overdraft', 'target_id': 1}
-        db.get_action_plan.return_value = {'action_plan_decisions': [decision], 'actions': [action]}
+        db.get_action_plan.return_value = {'action_plan_decisions': [decision], 'actions': [action],
+                                           'terms': [], 'requires_client_approval': True}
         self.assertEqual(repository.analyst_case(day), {
-            'as_of': day.isoformat(), 'report': report, 'plan_state': {**decision, 'actions': [action]},
+            'as_of': day.isoformat(), 'report': report, 'plan_state': {**decision, 'actions': [action],
+                                  'terms': [], 'requires_client_approval': True},
         })
         db.get_latest_cash_risk_case.assert_called_once_with(day)
         db.get_action_plan.assert_called_once_with('plan-1')

@@ -37,5 +37,6 @@ export interface AnalystCaseResult {
   as_of: string;
   report: AnalystReport | null;
   plan_state: {decision: string | null; decided_at: string | null;
+               terms?: Row[]; requires_client_approval?: boolean;
                actions: {id: number; status: string; type: string; target_id: number | null}[]} | null;
 }

@@ -93,8 +93,9 @@ begin
   saved := save_cash_risk_case(plan_report || jsonb_build_object('case_key','smoke-reminder',
     'recommendation',jsonb_build_object('status','approved','actions',terms)));
   draft_action := (saved#>>'{action_ids,0}')::int;
-  if not exists (select 1 from actions where id=draft_action and status='approved'
-                and draft_text='Please confirm the payment date.' and details->>'email_subject'='Payment follow-up'
-                and plan_id='smoke-reminder') then raise exception 'email draft missing from action handoff'; end if;
+  if not exists (select 1 from actions where id=draft_action and status='awaiting_approval'
+                and draft_text is null and plan_id='smoke-reminder')
+    then raise exception 'reminder must wait for approval before drafting'; end if;
+  perform decide_action_plan('smoke-reminder','approved','client-fixture',terms);
 end $$;
 rollback;

@@ -10,6 +10,15 @@ class DashboardApiTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {'DASHBOARD_API_TOKEN':'secret'})
         self.env.start(); self.client = TestClient(app); self.headers={'Authorization':'Bearer secret'}
     def tearDown(self): self.env.stop()
+
+    @patch('dashboard_api.main.repo.db.decide_action_plan')
+    def test_plan_decision_requires_auth_and_preserves_reviewed_terms(self, decide):
+        decide.return_value = {'decision': 'approved'}
+        body = {'decision': 'approved', 'terms': [{'type': 'reminder', 'target_id': 7}]}
+        self.assertEqual(self.client.post('/api/action-plans/plan-1/decision', json=body).status_code, 401)
+        self.assertEqual(self.client.post('/api/action-plans/plan-1/decision', json=body, headers={**self.headers, 'Origin': 'https://evil.example'}).status_code, 403)
+        self.assertEqual(self.client.post('/api/action-plans/plan-1/decision', json=body, headers=self.headers).status_code, 200)
+        decide.assert_called_once_with('plan-1', 'approved', 'dashboard-token-holder', body['terms'])
     def test_authentication_and_invalid_date(self):
         self.assertEqual(self.client.get('/api/dashboard').status_code,401)
         self.assertEqual(self.client.get('/api/dashboard?as_of=bad',headers=self.headers).status_code,422)

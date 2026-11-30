@@ -567,6 +567,38 @@ def get_action(action_id: int) -> Row | None:
     return rows[0] if rows else None
 
 
+def approved_plan_email_actions(limit: int = 25, after_id: int = 0) -> list[Row]:
+    return (client().table('actions').select('*').eq('status', 'approved')
+            .not_.is_('plan_id', 'null').in_('type', ['reminder', 'discount_offer'])
+            .gt('id', after_id).order('id').limit(limit).execute().data or [])
+
+
+def claim_plan_email(action_id: int, details: Row, invoice: Row, recipient: str, sender: str,
+                     subject: str, body: str, message_id: str) -> bool:
+    return bool(client().rpc('claim_plan_email', {'p_action_id': action_id, 'p_details': details,
+        'p_invoice': invoice, 'p_recipient': recipient, 'p_sender': sender, 'p_subject': subject,
+        'p_body': body, 'p_message_id': message_id}).execute().data)
+
+
+def complete_plan_email(action_id: int, message_id: str, gmail_id: str) -> bool:
+    return bool(client().rpc('complete_plan_email', {'p_action_id': action_id,
+        'p_message_id': message_id, 'p_gmail_id': gmail_id}).execute().data)
+
+
+def claim_email_forecast(token: str) -> Row | None:
+    rows = client().rpc("claim_email_forecast", {"p_token": token}).execute().data or []
+    return rows[0] if rows else None
+
+
+def finish_email_forecast(message_id: str, token: str, success: bool) -> bool:
+    from datetime import datetime, timezone
+    fields = {"status": "done" if success else "pending", "claim_token": None, "lease_until": None,
+              "completed_at": datetime.now(timezone.utc).isoformat() if success else None}
+    rows = (client().table("email_forecast_queue").update(fields).eq("message_id", message_id)
+            .eq("status", "processing").eq("claim_token", token).execute().data)
+    return bool(rows)
+
+
 def claim_reminder(action: Row) -> bool:
     """Atomically claim the exact draft reviewed by the operator, once only."""
     q = (client().table("actions").update({"status": "sending"})

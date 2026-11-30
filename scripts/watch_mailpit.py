@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from app.email_sources.mailpit_source import MailpitEmailSource
 from app.email_pipeline.extractor import GeminiExtractor
 from app.email_pipeline.service import process_batch
+from app.email_forecast_worker import process_one
 
 
 def main():
@@ -29,8 +30,9 @@ def main():
                 imported = source.sync()
                 today = datetime.now(ZoneInfo("America/Toronto")).date()
                 result = process_batch(extractor, today, args.limit, source="mailpit")
+                forecast = process_one()
                 if imported or result:
-                    print({"imported": imported, **result}, flush=True)
+                    print({"imported": imported, "forecast": forecast, **result}, flush=True)
             except Exception:
                 print("Poll failed; retrying at next interval. Check Mailpit and database connectivity.", flush=True)
             time.sleep(args.interval)

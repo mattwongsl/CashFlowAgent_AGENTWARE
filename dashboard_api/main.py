@@ -35,6 +35,10 @@ class Dashboard(BaseModel):
 class SendReminder(BaseModel):
     review_digest: str
 
+class PlanDecision(BaseModel):
+    decision: str
+    terms: list[dict[str, Any]]
+
 
 def auth(authorization: str = Header(default='')):
     token = os.getenv('DASHBOARD_API_TOKEN', '')
@@ -97,6 +101,17 @@ def dashboard(as_of: date = Depends(day)):
 def analyst(as_of: date = Depends(day)):
     return safe(repo.analyst_case, as_of)
 
+@app.post('/api/action-plans/{plan_id}/decision', dependencies=[Depends(auth)])
+def decide_plan(plan_id: str, body: PlanDecision, request: Request):
+    if request.headers.get('origin') and request.headers['origin'] not in origins:
+        raise HTTPException(403, 'Origin is not allowed')
+    if body.decision not in ('approved', 'rejected'):
+        raise HTTPException(422, 'Invalid decision')
+    try:
+        return repo.db.decide_action_plan(plan_id, body.decision, 'dashboard-token-holder', body.terms)
+    except Exception:
+        raise HTTPException(409, 'The plan changed or a decision was already recorded. Refresh the plan.') from None
+
 @app.get('/api/{kind}', response_model=Page, dependencies=[Depends(auth)])
 def list_records(kind: str, as_of: date = Depends(day), offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100), q: str = Query('', max_length=100)):
     if kind in ('invoices', 'bills', 'transactions', 'payment-signals'):
@@ -106,6 +121,7 @@ def list_records(kind: str, as_of: date = Depends(day), offset: int = Query(0, g
     elif kind == 'actions': rows = safe(repo.actions, as_of)
     elif kind == 'email-drafts': rows = [x for x in safe(repo.actions, as_of) if x.get('draft_text')]
     elif kind == 'events': rows = safe(repo.events, as_of)
+    elif kind == 'outbound-emails': rows = safe(repo.outbound_emails, as_of)
     elif kind == 'customers': rows = safe(repo.customers, as_of)
     elif kind == 'payment-history': rows = safe(repo.history, as_of)
     else: raise HTTPException(404, 'Not found')

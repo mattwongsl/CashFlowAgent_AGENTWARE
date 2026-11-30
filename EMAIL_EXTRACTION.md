@@ -1,5 +1,23 @@
 # Email extraction setup
 
+Validated payment signals now enqueue a forecast in the same database
+transaction as extraction. Apply the updated schema to a development database,
+then run `python -m scripts.watch_email_forecasts` while monitoring is desired.
+Each queued email uses its stable message ID as the analyst event ID; the
+worker retries incomplete investigations and recovers expired claims. The
+Mailpit watcher also runs one queued forecast per poll. No forecast is queued
+for irrelevant or exclusively unverified signals. Forecasting uses the Toronto
+date when the signal was processed, so late-arriving mail includes the signal.
+This does not implement Gmail inbox sync or automatic email/calendar actions.
+
+For the seeded database inbox, run
+`python -m scripts.watch_seed_emails --since YYYY-MM-DD`. The date is the
+earliest Toronto receipt date to process; choose it deliberately to avoid
+processing the historical seed backlog. Held-back emails released by
+`scripts/drip_email.py` retain their original receipt date, so set `--since`
+early enough to include them. Leave the watcher running. It polls visible seed
+emails, runs extraction, and processes one queued forecast each cycle.
+
 The Gemini adapter proposes signals; deterministic code checks evidence and
 accounting records. The model never gets database access. Emails are sent to
 Google's API when the processing command is run. Usage may incur API charges.

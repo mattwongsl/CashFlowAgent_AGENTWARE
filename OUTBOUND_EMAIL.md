@@ -1,5 +1,23 @@
 # Forecast reminders and Gmail
 
+## Approved analyst plans
+
+New analyst bundles require an owner decision on the dashboard. After approval,
+run `python -m scripts.watch_email_forecasts` (or the seed watcher). It executes
+approved invoice reminders and discount offers using the exact recorded plan
+terms. It checks current invoice and recipient, validates the Gmail sender,
+and atomically claims the action and stores the outbound intent before Gmail
+submission. Text is drafted after approval. The Outbound emails page shows the
+intent and result. Other action types are not dispatched by this worker.
+
+An error after a claim leaves the action in `sending` and the email as
+`submission_pending`; inspect Gmail Sent and the database and reconcile
+manually. Do not reset the action to approved without establishing whether it
+was sent. Gmail acceptance does not prove delivery. The database schema must
+be applied to a development project before starting the worker. Provider
+credentials and a configured `BUSINESS_EMAIL` are required. The dashboard is
+a local shared-token tool and does not provide individual user identities.
+
 This prototype connects the current forecast engine's `SendReminder` levers to
 reviewable action records and Gmail sending from the dashboard. After Gmail
 accepts a message it submits a copy to local Mailpit. It does not change the

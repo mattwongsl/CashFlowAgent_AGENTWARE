@@ -304,6 +304,6 @@ action statuses. Event log rows are shown as stored. Customer creation timestamp
 seed time.
 
 Forecast-linked reminder drafts can be reviewed in the dashboard and sent using a connected Gmail account, with a local Mailpit copy. See [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md) for OAuth setup, operation, and prototype limitations. The existing schema is not a production delivery ledger; sending requires stronger authorization, durable attempts and reconciliation. Never interpret a Mailpit capture as actual delivery. This dashboard does not alter the forecasting algorithm or inbound email pipeline.
-Analyst plan actions are intentionally blocked in the Gmail sender until a plan-aware executor can enforce the exact bundle approval and terms. The earlier standalone reminder workflow remains available.
+Approved analyst-plan reminders and discount offers can be sent by the plan email executor; see [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md). Other action types are not automatically dispatched.
 Drafts are displayed from action `draft_text`. The executor owns recipient resolution,
 dispatch state, and delivery tracking.

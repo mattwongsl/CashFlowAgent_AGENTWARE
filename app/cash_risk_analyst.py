@@ -758,9 +758,8 @@ def investigate(as_of: date, snapshot: dict, signals: list[dict], respond: Calla
                    for result in (test, favorable)
                    for metric in ("p_shortfall_91d", "expected_gap", "expected_days_below")):
             actions = []
-        prepare_action_drafts(actions, invoices, bill_records)
         return {"rationale": rationale.strip(), "test": test, "evidence_trace_indices": evidence,
-                "status": ("awaiting_approval" if test["needs_approval"] else "approved") if actions else "unresolved",
+                "status": "awaiting_approval" if actions else "unresolved",
                 "actions": actions}
 
     def report_unresolved(rationale: str) -> dict:

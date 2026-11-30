@@ -27,5 +27,11 @@ do $$ begin
   if claim_email('test-extraction-message','worker-c',3) then raise exception 'terminal message reclaimed'; end if;
   if (select count(*) from payment_signals where source_email_id='test-extraction-message') <> 1
      then raise exception 'unexpected signal count'; end if;
+  if (select count(*) from email_forecast_queue where message_id='test-extraction-message') <> 1
+     then raise exception 'validated email was not queued for forecasting'; end if;
+  if (select count(*) from claim_email_forecast('forecast-worker-a')) <> 1
+     then raise exception 'forecast job was not claimed'; end if;
+  if (select count(*) from claim_email_forecast('forecast-worker-b')) <> 0
+     then raise exception 'forecast job claimed twice'; end if;
 end $$;
 rollback;
