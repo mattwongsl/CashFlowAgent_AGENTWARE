@@ -94,6 +94,9 @@ def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None, only_i
             received = datetime.fromisoformat(email['received_at'].replace('Z', '+00:00'))
             if received.tzinfo is None:
                 raise ValueError('Email received_at must include a timezone')
+            # Seed receipt times are simulated; insertion ID reflects actual arrival.
+            if source == 'seed':
+                return email.get('id') or 0, received.timestamp()
             return received.timestamp(), email.get('id') or 0
         emails.sort(key=received_key, reverse=True)
     for email in emails:

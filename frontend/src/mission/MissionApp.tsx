@@ -66,7 +66,7 @@ function Shell({onBadKey}: {onBadKey: () => void}) {
     catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   const loc = useLocation();
-  const [cursor] = useState(() => window.matchMedia('(pointer: fine)').matches);
+  const [cursor] = useState(() => !!window.matchMedia?.('(pointer: fine)').matches);
   return <C.Provider value={{state, runId, setRunId, mission, events, start, busy, err, setErr}}>
     <div className={`mc ${cursor ? 'has-cursor' : ''}`}>
       {cursor && <Cursor/>}
@@ -80,7 +80,7 @@ function Shell({onBadKey}: {onBadKey: () => void}) {
           })}
         </div></LayoutGroup>
         <div className="right">
-        <div className="live"><span className={`dot ${state?.kill_switch?.on ? 'red' : ''}`}/>{state ? `books to ${shortDate(state.business_date)} · ${money(state.balance)}` : stateErr ? 'API not reachable on :8000' : 'connecting…'}</div>
+        <div className="live"><span className={`dot ${state?.kill_switch?.on ? 'red' : ''}`}/>{state ? `books to ${shortDate(state.business_date)} · ${money(state.balance)}` : stateErr ? `Backend: ${stateErr}` : 'connecting…'}</div>
         <KillSwitch on={!!state?.kill_switch?.on}/>
         </div>
       </div>
@@ -144,6 +144,44 @@ function Dock() {
 }
 
 /* ---------------------------------------------------------------- Mission Control */
+const injectionLabels: Record<string, string> = {
+  late_payment: 'Late customer payment', dispute: 'Invoice dispute', customer_bust: 'Customer insolvency',
+  price_hike: 'Supplier price increase', breakdown: 'Equipment breakdown', rush_order: 'Rush order',
+  tax_surprise: 'Tax reassessment', lost_customer: 'Lost customer',
+};
+
+function SeedInjection() {
+  const {state} = useM();
+  const {data, error} = usePoll<{kinds: string[]}>(state?.demo_controls ? 'injection-types' : null, 60000);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState('');
+  const inject = async () => {
+    setPending(true); setMessage('');
+    try {
+      const result = await api<{items: {id: string; title: string}[]}>('inject', {method: 'POST', body: {kinds: selected}});
+      setMessage(`Added: ${result.items.map(i => i.title).join('; ')}. The watcher will process the new data.`);
+      setSelected([]);
+    } catch (e: any) { setMessage(e.message); } finally { setPending(false); }
+  };
+  return <section className="pane" aria-label="Inject seed data">
+    <span className="eyebrow">Seed data</span>
+    <h2 style={{fontSize: 20, margin: '8px 0'}}>Inject new information</h2>
+    {!state?.demo_controls ? <p className="muted">Set DEMO_CONTROLS=1 in the backend .env and restart the API to enable seed injections.</p> : <>
+      <p className="muted">Choose the types to add to the database. Emails and other records depend on the selected type.</p>
+      <div className="stack" style={{margin: '12px 0', gap: 8}}>
+        {data?.kinds.map(kind => <label key={kind} className="row" style={{gap: 8}}>
+          <input type="checkbox" checked={selected.includes(kind)} onChange={e => setSelected(old => e.target.checked ? [...old, kind] : old.filter(x => x !== kind))}/>
+          {injectionLabels[kind] || kind.replace(/_/g, ' ')}</label>)}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <button className="btn primary" disabled={!selected.length || pending || !!state?.running} onClick={inject}>{pending ? 'Adding…' : 'Add selected data'}</button>
+      <p className="muted" style={{marginTop: 10, fontSize: 12}}>Run the seed watcher separately to process these records and trigger forecasts. Seed emails use the books date ({state?.business_date || 'unavailable'}); the watcher’s --since date must include it. See Agent actions for forecast results.</p>
+      {message && <p role="status" style={{marginTop: 10}}>{message}</p>}
+    </>}
+  </section>;
+}
+
 function Control() {
   const {state, mission, events} = useM();
   const ph = phaseOf(events, mission?.status);
@@ -159,6 +197,7 @@ function Control() {
   return <div className="page grid3">
     {/* left: vitals */}
     <div className="stack">
+      <SeedInjection/>
       <div className="pane glow">
         <div className="between"><span className="eyebrow">91-day outlook</span>
           <span className={`chip ${mission?.status === 'resolved' || mission?.status === 'monitor' ? 'lime' : ['unresolved', 'killed', 'failed'].includes(mission?.status) || f?.needs_action ? 'ember' : mission?.status === 'incomplete' ? 'amber' : ''}`}>

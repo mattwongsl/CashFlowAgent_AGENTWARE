@@ -30,6 +30,19 @@ class ProcessingTests(unittest.TestCase):
         process_batch(object(), date(2026, 1, 2), limit=1, source='seed')
         self.assertEqual(db.claim_email.call_args.args[0], 'old')
 
+    @patch('app.email_pipeline.service._killed', return_value=False)
+    @patch('app.email_pipeline.service.audit')
+    @patch('app.email_pipeline.service.filter_email', return_value=SimpleNamespace(passed_filter=False, reason='noise'))
+    @patch('app.email_pipeline.service.db')
+    def test_new_seed_insert_wins_over_simulated_receipt_time(self, db, filter_email, audit, killed):
+        backlog = {**self.email, 'id': 600, 'message_id': 'backlog', 'source': 'seed', 'received_at': '2026-01-02T16:00:00+00:00'}
+        injected = {**self.email, 'id': 601, 'message_id': 'injected', 'source': 'seed', 'received_at': '2026-01-02T08:00:00+00:00'}
+        db.get_customers.return_value = []; db.get_all_purchase_order_numbers.return_value = []
+        db.get_unprocessed_emails.return_value = [backlog, injected]
+        db.claim_email.return_value = True; db.finish_email.return_value = True
+        process_batch(object(), date(2026, 1, 2), limit=1, source='seed', newest_first=True)
+        self.assertEqual(db.claim_email.call_args.args[0], 'injected')
+
     @patch("app.email_pipeline.service.db")
     def test_extraction_failure_is_retryable(self, db):
         db.get_customers.return_value = []

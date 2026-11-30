@@ -1,5 +1,18 @@
 # Mission Control
 
+## Injecting individual seed incidents
+
+In Mission Control, **Inject new information** lets you select the incident types provided by `seed/incidents.py`. This writes the same emails, bills, invoices or orders as the command-line injector; it does not remove existing incidents. Enable `DEMO_CONTROLS=1` and configure `SUPABASE_DB_URL` in the API's `.env`, apply the database schema, and seed the database first. The dashboard token is required.
+
+Keep the separate worker running to process the incoming seed emails and queued bill/invoice changes:
+
+```bash
+source .venv/bin/activate
+python -m scripts.watch_seed_emails --since YYYY-MM-DD
+```
+
+Replace the date with the books date displayed in Mission Control or an earlier date. The seed gives injected emails the latest bank-balance date, which must also not be in the future for the watcher to pick them up. The watcher skips the original seed backlog, and processes newly inserted or released story emails, newest arrivals first. It needs the seed metadata timestamp and the configured DeepSeek credentials. It polls for new work (it does not forecast on every poll). Check its terminal and **Agent actions** for progress and results. Injection alone does not start the watcher. Existing **Run the demo** buttons are separate and remove injected incidents before and after their runs, including incidents created using this control.
+
 Mission Control is the live view of one full agent run ("mission"): a problem arrives, the email pipeline reads it, the forecast simulates 5,000 futures, the cash-risk agent investigates and tests fixes, and the guardrails decide what can happen on its own. Every step is written to `event_log` with `details.run_id = <mission id>` and streamed to the page as it happens.
 
 ## Run it

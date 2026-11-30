@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app import control, db, mission
@@ -39,6 +39,36 @@ class RunRequest(BaseModel):
 class KillRequest(BaseModel):
     on: bool
     reason: str = ""
+
+
+class InjectionRequest(BaseModel):
+    kinds: list[str]
+
+
+@router.get("/injection-types", dependencies=[Depends(auth), Depends(demo_only)])
+def injection_types():
+    from seed.incidents import BUILDERS
+    return {"kinds": list(BUILDERS)}
+
+
+@router.post("/inject", dependencies=[Depends(auth), Depends(demo_only)])
+def inject(req: InjectionRequest, request: Request):
+    """Add selected seed incidents without running the self-cleaning demo mission."""
+    origins = [x.strip() for x in os.getenv('DASHBOARD_CORS_ORIGINS', 'http://localhost:5173').split(',') if x.strip()]
+    if request.headers.get('origin') and request.headers['origin'] not in origins:
+        raise HTTPException(403, 'Origin is not allowed')
+    from seed import incidents
+    if not req.kinds or len(req.kinds) > len(incidents.BUILDERS) or len(set(req.kinds)) != len(req.kinds):
+        raise HTTPException(422, 'Choose one or more distinct incident types')
+    if any(kind not in incidents.BUILDERS for kind in req.kinds):
+        raise HTTPException(422, 'Unknown incident type')
+    if any(m.get('status') in ('starting', 'running') for m in mission.MISSIONS.values()):
+        raise HTTPException(409, 'Wait for the current mission to finish before injecting data')
+    try:
+        created = incidents.inject([(kind, {}) for kind in req.kinds])
+    except (Exception, SystemExit):
+        raise HTTPException(503, 'Injection failed. Check the seeded database and its connection.') from None
+    return {'items': [{'id': i.id, 'kind': i.kind, 'title': i.title, 'summary': i.summary} for i in created]}
 
 
 @router.get("/state", dependencies=[Depends(auth)])

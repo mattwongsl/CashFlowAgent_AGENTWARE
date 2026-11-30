@@ -1,8 +1,17 @@
-import {useEffect, useMemo, useRef} from 'react';
+import {Component, useEffect, useMemo, useRef} from 'react';
+import type {ReactNode} from 'react';
 import {animate, motion, useMotionValue, useSpring, useTransform} from 'framer-motion';
 import {Canvas, useFrame} from '@react-three/fiber';
 import {Line, OrbitControls} from '@react-three/drei';
 import * as THREE from 'three';
+
+class VisualFallback extends Component<{children: ReactNode}, {failed: boolean}> {
+  state = {failed: false};
+  static getDerivedStateFromError() { return {failed: true}; }
+  render() {
+    return this.state.failed ? <p className="muted" role="status">3D graphics are unavailable in this browser. The rest of Mission Control is still available.</p> : this.props.children;
+  }
+}
 
 /* ---------------------------------------------------------------- smooth cursor */
 export function Cursor() {
@@ -152,11 +161,11 @@ function Paths({f, after}: {f: any; after?: any}) {
 export function FutureCloud({f, after, height = 380}: {f: any; after?: any; height?: number}) {
   if (!f?.paths?.length) return null;
   return <div style={{height, borderRadius: 16, overflow: 'hidden'}}>
-    <Canvas camera={{position: [0, 2.2, 8.5], fov: 42}} dpr={[1, 2]}>
+    <VisualFallback><Canvas fallback={<p className="muted">3D graphics are unavailable in this browser.</p>} camera={{position: [0, 2.2, 8.5], fov: 42}} dpr={[1, 2]}>
       <fog attach="fog" args={['#07080a', 7, 16]}/>
       <Paths f={f} after={after}/>
       <OrbitControls enableZoom={false} enablePan={false} autoRotate={false} minPolarAngle={.9} maxPolarAngle={1.6} minAzimuthAngle={-.9} maxAzimuthAngle={.9}/>
-    </Canvas>
+    </Canvas></VisualFallback>
   </div>;
 }
 
@@ -190,6 +199,6 @@ export function AgentCore({phase, height = 220}: {phase: string; height?: number
   return <div style={{height, position: 'relative'}}>
     <div style={{position: 'absolute', inset: '15%', borderRadius: '50%', filter: 'blur(40px)', opacity: .35,
       background: (CORE[phase] || CORE.idle).color, transition: 'background .8s'}}/>
-    <Canvas camera={{position: [0, 0, 5.2], fov: 45}} dpr={[1, 2]}><Orb phase={phase}/></Canvas>
+    <VisualFallback><Canvas fallback={<p className="muted">3D graphics are unavailable in this browser.</p>} camera={{position: [0, 0, 5.2], fov: 45}} dpr={[1, 2]}><Orb phase={phase}/></Canvas></VisualFallback>
   </div>;
 }

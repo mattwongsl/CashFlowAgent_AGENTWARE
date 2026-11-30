@@ -829,6 +829,17 @@ def get_seed_meta() -> Row:
     return (rows[0]["value"] or {}) if rows else {}
 
 
+def get_new_seed_email_ids() -> set[str]:
+    """Identify post-seed arrivals and released story emails without reading ground truth."""
+    rows = client().table('seed_meta').select('updated_at').eq('key', 'seed').limit(1).execute().data or []
+    if not rows or not rows[0].get('updated_at'):
+        raise RuntimeError('Seed timestamp unavailable; cannot distinguish new emails from the seed backlog')
+    cutoff = datetime.fromisoformat(rows[0]['updated_at'].replace('Z', '+00:00'))
+    emails = _all(client().table('emails').select('message_id,created_at,held_back').eq('source', 'seed').eq('visible', True).order('id'))
+    return {e['message_id'] for e in emails if e.get('held_back') or
+            (e.get('created_at') and datetime.fromisoformat(e['created_at'].replace('Z', '+00:00')) > cutoff)}
+
+
 def get_incident_ground_truth(as_of: date | str | None = None) -> list[Row]:
     """GROUND TRUTH of injected incidents (scoring / demo oracle only). NEVER call from agent code:
     the agent must discover incidents from the emails, bills and orders they create."""

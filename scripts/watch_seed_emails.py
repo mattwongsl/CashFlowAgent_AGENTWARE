@@ -29,8 +29,9 @@ def main():
         try:
             today = datetime.now(ZoneInfo('America/Toronto')).date()
             ids = []
+            new_ids = db.get_new_seed_email_ids()
             for email in db.get_unprocessed_emails():
-                if email.get('source') != 'seed':
+                if email.get('source') != 'seed' or email['message_id'] not in new_ids:
                     continue
                 received = datetime.fromisoformat(email['received_at'].replace('Z', '+00:00'))
                 if received.tzinfo is not None and args.since <= received.astimezone(ZoneInfo('America/Toronto')).date() <= today:

@@ -13,6 +13,7 @@
 .mc *, .mc *::before, .mc *::after { box-sizing: border-box; }
 .mc button { all: unset; box-sizing: border-box; cursor: pointer; }
 .mc input { all: unset; box-sizing: border-box; }
+.mc input[type='checkbox'] { all: revert; accent-color: #c6f45e; }
 .mc h1, .mc h2, .mc h3 { font-family: 'Space Grotesk', sans-serif; font-weight: 500; letter-spacing: -.03em; color: var(--text); margin: 0; }
 .mc p { margin: 0; line-height: 1.5; }
 .mc a { color: inherit; text-decoration: none; }
