@@ -85,6 +85,8 @@ The launcher starts Mailpit, the dashboard API, the Mailpit-only worker and the 
 
 The agent investigates when the forecast crosses the risk limit. Other runs may continue monitoring or report a remaining gap. For a seeded investigation with live DeepSeek calls, use Mission Control's **Run the demo** or `python -m app.mission --scenario demo` after steps 1–3. That route shows simulated fixes and guardrail decisions and cleans up the injected incidents. The email-triggered route above records actual Mailpit captures.
 
+If the tested free and paid options cannot bring risk within the limit, the analyst reports the remaining risk and estimated additional liquidity needed, and highlights internal cash drivers such as customer concentration and recurring costs for the owner to review. Industry cost data could inform further investigation, but external industry research is not yet connected. This unresolved case was not shown in the demo.
+
 ## Offline tests
 
 From a clone with the Python dependencies installed, run:
