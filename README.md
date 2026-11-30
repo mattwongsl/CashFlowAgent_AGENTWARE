@@ -1,6 +1,6 @@
 # Headroom AI — your personal cashflow analyst Agent
 
-Headroom AI forecasts a business's cash flow, investigates shortfall risks and tests possible solutions. The demo uses a fictional business and a Supabase sandbox. Mailpit captures test email locally.
+Headroom AI forecasts a business's cash flow, investigates shortfall risks and tests possible solutions. The demo uses a fictional business (called Northbound Box & Print Ltd.) and a Supabase sandbox. Mailpit captures test email locally.
 
 **Live DeepSeek run:** Follow the [quick start](#quick-start) and [send a test email](#run-the-demo). The live agent requires an Adaption API key with inference credits and a Supabase sandbox. Allow **about 10 minutes for local setup** once the prerequisites and accounts are ready. Downloads, account provisioning and model runtime vary.
 
