@@ -1,9 +1,9 @@
 import {Component, useEffect, useMemo, useRef} from 'react';
 import type {ReactNode} from 'react';
 import {animate, motion, useMotionValue, useSpring, useTransform} from 'framer-motion';
-import {Canvas, useFrame} from '@react-three/fiber';
-import {Line, OrbitControls} from '@react-three/drei';
+import {Canvas, useFrame, useThree} from '@react-three/fiber';
 import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
 class VisualFallback extends Component<{children: ReactNode}, {failed: boolean}> {
   state = {failed: false};
@@ -132,10 +132,45 @@ export function Fan({f, after, height = 230}: {f: any; after?: any; height?: num
 }
 
 /* ---------------------------------------------------------------- 3D future cloud */
+function CloudLine({points, color, opacity}: {points: THREE.Vector3[]; color: string; opacity: number}) {
+  const line = useMemo(() => new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({color, opacity, transparent: true}),
+  ), [points, color, opacity]);
+  useEffect(() => () => {
+    line.geometry.dispose();
+    line.material.dispose();
+  }, [line]);
+  return <primitive object={line}/>;
+}
+
+function CloudControls() {
+  const {camera, gl} = useThree();
+  const controls = useRef<OrbitControls | null>(null);
+  useEffect(() => {
+    const orbit = new OrbitControls(camera, gl.domElement);
+    orbit.enableZoom = false;
+    orbit.enablePan = false;
+    orbit.enableDamping = true;
+    orbit.minPolarAngle = .9;
+    orbit.maxPolarAngle = 1.6;
+    orbit.minAzimuthAngle = -.9;
+    orbit.maxAzimuthAngle = .9;
+    orbit.update();
+    controls.current = orbit;
+    return () => {
+      controls.current = null;
+      orbit.dispose();
+    };
+  }, [camera, gl]);
+  useFrame(() => { controls.current?.update(); });
+  return null;
+}
+
 function Paths({f, after}: {f: any; after?: any}) {
   const group = useRef<THREE.Group>(null);
   const src = after || f;
-  const {lines, zeroY} = useMemo(() => {
+  const {lines, zeroY, border} = useMemo(() => {
     const paths: number[][] = src?.paths || [];
     const all = paths.flat();
     const lo = Math.min(0, ...all), hi = Math.max(...all, 1);
@@ -145,17 +180,20 @@ function Paths({f, after}: {f: any; after?: any}) {
       const pts = p.map((v, i) => new THREE.Vector3((i / (p.length - 1) - .5) * 9, sy(v), z));
       return {pts, bad: Math.min(...p) < 0};
     });
-    return {lines, zeroY: sy(0)};
+    const zeroY = sy(0);
+    const border = [[-5, -2], [5, -2], [5, 2], [-5, 2], [-5, -2]]
+      .map(([x, z]) => new THREE.Vector3(x, zeroY, z));
+    return {lines, zeroY, border};
   }, [src]);
   useFrame((_, dt) => { if (group.current) group.current.rotation.y += dt * .06; });
   return <group ref={group}>
-    {lines.map((l, i) => <Line key={i} points={l.pts} lineWidth={l.bad ? 1.2 : .8} transparent
+    {lines.map((l, i) => <CloudLine key={i} points={l.pts}
       color={l.bad ? '#ff6b3d' : (after ? '#c6f45e' : '#6ee7f9')} opacity={l.bad ? .55 : .22}/>)}
     <mesh position={[0, zeroY, 0]} rotation={[-Math.PI / 2, 0, 0]}>
       <planeGeometry args={[10, 4]}/>
       <meshBasicMaterial color="#ff6b3d" transparent opacity={.08} side={THREE.DoubleSide}/>
     </mesh>
-    <Line points={[[-5, zeroY, -2], [5, zeroY, -2], [5, zeroY, 2], [-5, zeroY, 2], [-5, zeroY, -2]]} color="#ff6b3d" lineWidth={1} transparent opacity={.6}/>
+    <CloudLine points={border} color="#ff6b3d" opacity={.6}/>
   </group>;
 }
 export function FutureCloud({f, after, height = 380}: {f: any; after?: any; height?: number}) {
@@ -164,7 +202,7 @@ export function FutureCloud({f, after, height = 380}: {f: any; after?: any; heig
     <VisualFallback><Canvas fallback={<p className="muted">3D graphics are unavailable in this browser.</p>} camera={{position: [0, 2.2, 8.5], fov: 42}} dpr={[1, 2]}>
       <fog attach="fog" args={['#07080a', 7, 16]}/>
       <Paths f={f} after={after}/>
-      <OrbitControls enableZoom={false} enablePan={false} autoRotate={false} minPolarAngle={.9} maxPolarAngle={1.6} minAzimuthAngle={-.9} maxAzimuthAngle={.9}/>
+      <CloudControls/>
     </Canvas></VisualFallback>
   </div>;
 }
