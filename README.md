@@ -1,4 +1,4 @@
-# Headroom AI — Northbound Cash Agent
+# Headroom AI — your personal cashflow analyst Agent
 
 Headroom AI forecasts a business's cash flow, investigates shortfall risks and tests possible solutions. The demo uses a fictional business and a Supabase sandbox. Mailpit captures test email locally.
 
