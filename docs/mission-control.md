@@ -32,6 +32,8 @@ Reseed on the day you demo (`python -m seed.seed --reset`): the business date is
 
 The dock at the bottom starts runs: **Run the demo** (late payment + press breakdown + tax reassessment, fixable without the bank), **Hard case** (bigger problems: the honest answer is "talk to the bank"), **3 random problems**, and **Daily check** (no injection). The pace slider adds a pause between steps so the video can be followed. **Reset** removes injected problems and agent output (`db.reset.agent_only_reset`). The **kill switch** in the top bar stops a run between steps and cancels in-flight model calls.
 
+Every demo run removes its own injected problems when it ends, whether it was resolved, killed or failed (the timeline shows "Books restored"), so the shared database is never left with fake problems in it. The mission record and the audit trail keep the full story.
+
 Injected problems arrive as ordinary data (emails, bills, orders). The agent is not told they were injected and never reads the `incidents` table or any `gt_*` column.
 
 ## From the command line

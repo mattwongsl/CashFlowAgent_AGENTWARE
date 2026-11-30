@@ -79,7 +79,7 @@ export function parseJSON(s: unknown): any {
 
 /** What the run is doing right now, from its latest events. */
 export function phaseOf(events: Ev[], status?: string): {key: string; label: string} {
-  const last = [...events].reverse().find(e => !['llm.call', 'guardrail.decision'].includes(e.step));
+  const last = [...events].reverse().find(e => !['llm.call', 'guardrail.decision', 'mission.cleanup'].includes(e.step));
   const s = last?.step || '';
   if (status === 'killed' || s === 'mission.killed') return {key: 'killed', label: 'Stopped by kill switch'};
   if (s === 'mission.done') return last?.details.status === 'incomplete' || status === 'incomplete'
@@ -130,4 +130,95 @@ export function leverLabel(c: any): string {
     default: return String(c.lever || 'Change').replace(/([A-Z])/g, ' $1').trim();
   }
 }
-export const plan = (t: any) => (t.changes || []).map(leverLabel).join(' + ') || (t.actions || []).join(' + ');
+/** One short line per kind of change, e.g. "Pay 4 bills on their due date · #258, #264, #261, #274". */
+export function planParts(t: any): string[] {
+  const acts: any[] = t.actions || [];
+  if (acts.length && typeof acts[0] === 'object') return actionParts(acts);
+  const changes: any[] = t.changes || [];
+  if (!changes.length) return actionParts(acts.map((type: any) => ({type})));
+  const groups = new Map<string, {c: any; ids: (string | number)[]}>();
+  for (const c of changes) {
+    const key = c.lever === 'EarlyPaymentDiscount' ? `${c.lever}:${c.pct}` : c.lever === 'Overdraft' ? `${c.lever}:${c.limit}` : c.lever;
+    const g = groups.get(key) || {c, ids: []};
+    const ids = c.bill_id != null ? [c.bill_id] : c.invoice_id != null ? [c.invoice_id] : c.invoice_ids || [];
+    g.ids.push(...ids); groups.set(key, g);
+  }
+  const list = (ids: any[]) => ids.length ? ` · #${ids.join(', #')}` : '';
+  return [...groups.values()].map(({c, ids}) => {
+    const n = ids.length, s = n === 1 ? '' : 's';
+    switch (c.lever) {
+      case 'MoveBillToDueDate': return `Pay ${n === 1 ? 'bill' : `${n} bills`} on due date, not early${list(ids)}`;
+      case 'DeferBill': return `Ask for more time on ${n === 1 ? 'bill' : `${n} bills`}${list(ids)}`;
+      case 'SendReminder': return `Payment reminder${s}${list(ids)}`;
+      case 'EarlyPaymentDiscount': return `${Math.round((c.pct || 0) * 100)}% early-pay discount${list(ids)}`;
+      case 'InvoiceFinance': return `Invoice financing${list(ids)}`;
+      case 'Overdraft': return `Overdraft ${c.limit ? money(c.limit) : ''}`.trim();
+      default: return leverLabel(c);
+    }
+  });
+}
+export const plan = (t: any) => planParts(t).join(' + ');
+
+/** Plan lines from the logged actions (covers supplier extensions, which have no forecast "change"). */
+function actionParts(acts: any[]): string[] {
+  const groups = new Map<string, {a: any; ids: any[]; dates: string[]}>();
+  for (const a of acts) {
+    const key = a.type === 'reschedule_bill' ? (a.supplier_must_agree ? 'extend' : 'due')
+      : a.type === 'discount_offer' ? `discount:${a.discount_pct}` : a.type === 'overdraft' ? `od:${a.limit}` : String(a.type);
+    const g = groups.get(key) || {a, ids: [], dates: []};
+    if (a.id != null && a.type !== 'overdraft' && a.type !== 'invoice_finance') g.ids.push(a.id);
+    if (a.invoice_ids) g.ids.push(...a.invoice_ids);
+    if (a.to) g.dates.push(a.to);
+    groups.set(key, g);
+  }
+  const list = (ids: any[]) => ids.length ? ` · #${ids.join(', #')}` : '';
+  const count = (n: number, one: string, many: string) => n === 1 ? one : `${n} ${many}`;
+  return [...groups.entries()].map(([key, {a, ids, dates}]) => {
+    const n = ids.length || 1;
+    if (key === 'due') return `Pay ${count(n, 'bill', 'bills')} on due date, not early${list(ids)}`;
+    if (key === 'extend') return `Ask supplier${n > 1 ? 's' : ''} to pay later${list(ids)}${dates.length === 1 ? ` (to ${shortDate(dates[0])})` : ''} · supplier must agree`;
+    if (a.type === 'reminder') return `Payment reminder${n > 1 ? 's' : ''}${list(ids)}`;
+    if (a.type === 'discount_offer') return `${Math.round((a.discount_pct || 0) * 100)}% early-pay discount${list(ids)}`;
+    if (a.type === 'invoice_finance') return `Invoice financing${list(ids)}`;
+    if (a.type === 'overdraft') return `Overdraft ${a.limit ? money(a.limit) : ''}`.trim();
+    if (a.type === 'split_supplier_payment') return `Split a supplier payment${list(ids)}`;
+    return String(a.type || 'Change').replace(/_/g, ' ');
+  });
+}
+
+/** One plain line describing a tool call, e.g. "invoice #154" or "4 bills to due date + 1 reminder". */
+export function callSummary(tool: string, a: any): string {
+  if (!a || typeof a !== 'object') return '';
+  switch (tool) {
+    case 'inspect_record': return `${a.record_type || 'record'} #${a.record_id}`;
+    case 'inspect_gap': return a.gap_id ? `gap ${a.gap_id}` : '';
+    case 'inspect_review_email': return a.email_id ? `email #${a.email_id}` : '';
+    case 'list_cash_options': return [a.area, a.offset ? `from #${a.offset}` : ''].filter(Boolean).join(' · ');
+    case 'test_plans': return `${(a.plans || []).length} plans: ` + (a.plans || []).map(argsSummary).join(' | ');
+    case 'test_fixes': return argsSummary(a) === '—' ? 'no changes' : argsSummary(a);
+    case 'test_invoice_payment': return a.invoice_id ? `invoice #${a.invoice_id}${a.pay_by ? ` by ${shortDate(a.pay_by)}` : ''}` : '';
+    case 'recommend_tested_plan': return a.test_id != null ? `test #${a.test_id}` : '';
+    default: return '';
+  }
+}
+
+/** Short plain summary of a refused tool request's arguments. */
+export function argsSummary(raw: any): string {
+  let a = raw;
+  if (typeof a === 'string') { try { a = JSON.parse(a); } catch { return a.length > 60 ? a.slice(0, 60) + '…' : a; } }
+  if (!a || typeof a !== 'object') return '—';
+  const bits: string[] = [];
+  if (a.bill_ids?.length) bits.push(`${a.bill_ids.length} bill${a.bill_ids.length > 1 ? 's' : ''} to due date`);
+  if (a.reminders?.length) bits.push(`${a.reminders.length} reminder${a.reminders.length > 1 ? 's' : ''}`);
+  if (a.discounts?.length) bits.push(`${a.discounts.length} discount${a.discounts.length > 1 ? 's' : ''}`);
+  if (a.finance_invoice_ids?.length) bits.push(`financing ${a.finance_invoice_ids.length} invoice${a.finance_invoice_ids.length > 1 ? 's' : ''}`);
+  if (a.supplier_extensions?.length) bits.push(`${a.supplier_extensions.length} supplier extension${a.supplier_extensions.length > 1 ? 's' : ''}`);
+  if (a.overdraft_limit != null) bits.push(`overdraft ${money(a.overdraft_limit)}`);
+  if (a.plans?.length) bits.push(`${a.plans.length} plans`);
+  return bits.join(' + ') || Object.keys(a).slice(0, 3).join(', ') || '—';
+}
+
+/** "Flexo press repair $30000.00 due 2026-12-08" → "Flexo press repair $30,000 due Dec 8". */
+export const tidy = (s?: string) => String(s || '')
+  .replace(/\$(\d+(?:\.\d+)?)/g, (_, n) => money(Number(n)))
+  .replace(/\b\d{4}-\d{2}-\d{2}\b/g, m => shortDate(m));

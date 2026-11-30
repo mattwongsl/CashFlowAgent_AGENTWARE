@@ -112,6 +112,18 @@ def _test_summaries(tool: str | None, result, arguments=None) -> list[dict]:
             for x in [_test_summary("test_fixes", r, specs[i] if i < len(specs) else None)] if x]
 
 
+def _compact_action(a: dict) -> dict:
+    """What a plan step does, small enough to log: type, target, and the one number or date that matters."""
+    keep = {"type": a.get("type"), "id": a.get("target_id")}
+    if a.get("type") == "reschedule_bill":
+        keep["to"] = a.get("new_pay_date")
+        keep["supplier_must_agree"] = bool(a.get("verification_needed"))
+    for k in ("limit", "invoice_ids", "pay_by", "discount_pct"):
+        if a.get(k) is not None:
+            keep[k] = a[k]
+    return keep
+
+
 def _test_summary(tool: str | None, result, arguments=None) -> dict | None:
     """Compact, complete record of one simulated fix (the raw tool output is too long to log whole)."""
     if tool != "test_fixes":
@@ -127,7 +139,7 @@ def _test_summary(tool: str | None, result, arguments=None) -> dict | None:
     if "test_id" not in r:
         return None
     return {"test_id": r["test_id"], "free": r.get("free"), "needs_approval": r.get("needs_approval"),
-            "changes": r.get("changes"), "actions": [a.get("type") for a in r.get("actions") or []],
+            "changes": r.get("changes"), "actions": [_compact_action(a) for a in r.get("actions") or []],
             "p_before": r.get("p_shortfall_91d_before"), "p_after": r.get("p_shortfall_91d_after"),
             "gap_after": r.get("expected_gap_after"), "days_below_after": r.get("expected_days_below_after"),
             "cost": r.get("comparison_cost", r.get("expected_cost")), "meets_target": r.get("meets_target"),
@@ -234,6 +246,7 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
          "tokens_out": 0, "credits": 0.0}, "error": None}
     MISSIONS[mid] = m
     prev_run = audit.RUN_ID
+    injected = False                                         # set once this run has added demo problems
     audit.RUN_ID = mid
     t0 = time.monotonic()
 
@@ -261,6 +274,16 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
             new_emails: list[str] = []
             if inject and (scenario or random_n):
                 from seed import incidents as I
+                # each demo starts from the healthy books: drop problems injected by earlier runs
+                # (only the injected rows; the audit trail of earlier runs stays)
+                from db.connection import get_connection
+                from db.reset import remove_incidents
+                with get_connection() as conn:
+                    cleared = remove_incidents(conn)
+                if cleared:
+                    _event(m, "mission.warning", reason=f"Cleared {cleared} problem(s) injected by an earlier run, "
+                                                        "so this run starts from the healthy books.")
+                injected = True                                  # before the call: a half-finished injection is cleaned too
                 incs = (I.inject(I.SCENARIOS[scenario], seed=seed) if scenario else I.inject_random(random_n, seed))
                 for inc in incs:
                     arrives = ([{"kind": "email", "from": e["from_address"], "subject": e["subject"]} for e in inc.emails]
@@ -458,10 +481,33 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
         m["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         _event(m, "mission.failed", error=m["error"])
     finally:
+        if injected:
+            _clean_up(m)
         audit.RUN_ID = prev_run
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / f"{mid}.json").write_text(json.dumps(m, default=str))
     return m
+
+
+def _clean_up(m: dict) -> None:
+    """Remove this demo's injected problems so the shared books are healthy again for everyone.
+
+    Runs whatever the outcome (resolved, killed, failed). The mission record and the audit trail keep
+    the full story; only the fake emails, bills, orders and their derived signals are deleted.
+    """
+    from db.connection import get_connection
+    from db.reset import remove_incidents
+    try:
+        with get_connection() as conn:
+            n = remove_incidents(conn)
+        m["cleaned_up"] = n
+        audit.audit("mission.cleanup", mission_id=m["id"], removed=n,
+                    reason="Demo problems removed: the shared books are back to normal.")
+    except Exception as exc:                                 # never hide the run's own outcome
+        m["cleanup_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        audit.audit("mission.warning", mission_id=m["id"],
+                    reason=f"Could not remove this demo's problems ({m['cleanup_error']}). "
+                           "Run: python -m db.reset --agent-only --yes, or press Reset.")
 
 
 def start_mission(**kwargs) -> str:
