@@ -246,15 +246,16 @@ integration points. External industry research is unwired. The analyst
 still returns internal evidence on concentration, payment history, and recurring
 commitments when the gap remains open.
 
-## Reproduce the demo without credentials
+## Run offline tests without credentials
 
 ```bash
 mkdir -p out
 PYTHONPATH=tests .venv/bin/python -m test_analyst_scenarios > out/analyst-scenarios.json
 ```
 
-This runs the real simulator with deterministic model responses and synthetic
+These tests run the real simulator with scripted model responses and synthetic
 ledger fixtures. The free case moves two supplier payments, the mixed case adds
 an overdraft that requires approval, and the hard case evaluates a supplier
 split and a funding bundle before handing off an unresolved gap. Each case
-records the model-facing evidence and simulated outcomes.
+records the model-facing evidence and simulated outcomes. The
+[live DeepSeek setup](../README.md#quick-start) uses an Adaption API key and a Supabase sandbox.

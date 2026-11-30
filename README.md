@@ -1,19 +1,23 @@
 # Headroom AI — Northbound Cash Agent
 
-Headroom AI forecasts a business's cash flow, investigates shortfall risks and tests possible solutions. This local demo uses a fictional business, Supabase for data and Mailpit for test email; Mailpit captures messages locally and does not deliver them to real recipients.
+Headroom AI forecasts a business's cash flow, investigates shortfall risks and tests possible solutions. The demo uses a fictional business and a Supabase sandbox. Mailpit captures test email locally.
 
-The setup below takes **about 15 minutes once the prerequisites and accounts are ready**. Downloads, Supabase provisioning and model response times can vary. For an example run without setup, see the [demo trace](traces/demo-video-trace.md).
+**Live DeepSeek run:** Follow the [quick start](#quick-start) and [send a test email](#run-the-demo). The live agent requires an Adaption API key with inference credits and a Supabase sandbox. Allow **about 10 minutes for local setup** once the prerequisites and accounts are ready. Downloads, account provisioning and model runtime vary.
 
-## Prerequisites
+**Without credentials:** Read the [trace of a real DeepSeek run](traces/demo-video-trace.md) or run the [three offline tests](#offline-tests). The offline tests use scripted model responses.
+
+## Quick start
+
+### Prerequisites
 
 - Git, Python 3.11+, Node.js 20+ and npm.
 - [Mailpit](https://mailpit.axllent.org/docs/install/). On macOS with Homebrew: `brew install mailpit`.
 - A **new, dedicated** [Supabase](https://supabase.com/) development project, its database password, project URL, service role key and Postgres connection URI.
 - An Adaption account and API key with access to DeepSeek V4 Flash and inference credits.
 
-Commands below use macOS/Linux bash or zsh; Windows users can use WSL. Run each setup command from the project root unless stated otherwise. Keep the app and services on localhost.
+Commands use bash or zsh on macOS, Linux or WSL. Run each setup command from the project root unless stated otherwise. Keep the app and services on localhost.
 
-## 1. Clone and install
+### 1. Clone and install
 
 ```bash
 git clone https://github.com/mattwongsl/CashFlowAgent_AGENTWARE.git
@@ -21,15 +25,15 @@ cd CashFlowAgent_AGENTWARE
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cd frontend && npm ci && cd ..
+npm --prefix frontend ci
 ```
 
-## 2. Configure `.env`
+### 2. Configure `.env`
 
 Copy the example file **only on first setup**, then open `.env` in your editor:
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
 ```
 
 Fill in the following values:
@@ -38,70 +42,64 @@ Fill in the following values:
 |---|---|
 | `SUPABASE_URL` | Your Supabase project URL. |
 | `SUPABASE_SERVICE_KEY` | The project's backend service role key. |
-| `SUPABASE_DB_URL` | The project's Postgres URI with its database password. Use the **Session pooler** URI if the direct connection fails. URL-encode special characters in the password. |
+| `SUPABASE_DB_URL` | Open **Connect → Session pooler** in Supabase. Copy the URI, replace its password placeholder and URL-encode any reserved characters in the password. [Supabase guide](https://supabase.com/docs/guides/database/connecting-to-postgres) |
 | `ADAPTION_API_KEY` | Your Adaption API key. |
-| `DASHBOARD_API_TOKEN` | A new, separate random token; generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
-| `DEMO_CONTROLS` | Set to `1` to enable demo controls. |
+| `DASHBOARD_API_TOKEN` | Generate a separate local sign-in token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
+| `DEMO_CONTROLS` | `1` by default in `.env.example`. This enables the demo controls. |
 
 Headroom AI uses [Adaption](https://adaptionlabs.ai/) to run DeepSeek V4 Flash. To run the cash-risk analyst, follow the [API key setup guide](https://docs.adaptionlabs.ai/inference-stacks/quickstart/) and set `ADAPTION_API_KEY` in your local `.env` file.
 
-The example file already sets the model and backend URLs. Keep `.env` and its keys private; never commit them. Model calls can incur charges.
+The example sets the model and backend URLs. Keep `.env` private. Model calls can incur charges. For the optional owner-approval segment, set `DEMO_AUTO_ACCEPT_OVERDRAFT=1` to activate simulated credit after approval and queue a reforecast.
 
-## 3. Prepare the database
+### 3. Prepare the database
 
 With `.venv` active, confirm `.env` points to your **own empty development project**, then run:
 
 ```bash
-python -m db.apply_schema
-python -m seed.seed
+python -m db.apply_schema &&
+python -m seed.seed &&
 python -c 'from app import db; db.set_agent_control("demo_auto_reminders", {"on": True})'
 ```
 
 The last command opts this sandbox into eligible automatic **Mailpit-only** reminders. The seed command without `--reset` refuses to load into a database that already has invoice data. **Do not use `--reset` on a shared database**: it deletes and replaces its data. Applying the schema also changes database objects, so check the target before running it.
 
-## 4. Start the app — keep all four terminals open
-
-Open four terminals in the project root and run one command in each. Start them in this order:
-
-**Terminal 1 — Mailpit** (local email capture):
+### 4. Start the app in one terminal
 
 ```bash
-mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025
+python -m scripts.run_local_demo
 ```
 
-**Terminal 2 — backend API** (serves the dashboard):
+The launcher starts Mailpit, the dashboard API, the Mailpit-only worker and the frontend. It prints the dashboard and mailbox URLs when they are ready. Keep this terminal open during the demo. **Ctrl+C** stops all four services. To pick up changes to `.env`, stop and restart the launcher.
 
-```bash
-.venv/bin/uvicorn dashboard_api.main:app --host 127.0.0.1 --port 8000 --env-file .env
-```
-
-**Terminal 3 — email and forecast worker** (processes new Mailpit emails, queued forecasts and eligible email actions):
-
-```bash
-.venv/bin/python -m scripts.watch_email_forecasts --inbox mailpit --interval 5
-```
-
-**Terminal 4 — frontend** (serves the web app):
-
-```bash
-cd frontend && npm run dev
-```
-
-Use **Ctrl-C** in each terminal to stop its process. Restart the processes after changing `.env`. The worker checks for new work periodically; it does not run a forecast on every check. Don't start the seed email watcher for this Mailpit demo: it uses a different sending path.
-
-## 5. Run a test
+## Run the demo
 
 1. Open [Control Center](http://127.0.0.1:5173/workflow), enter your `DASHBOARD_API_TOKEN`, select an open invoice and choose an incoming email scenario, such as **Customer disputes the invoice**. Click **Send test email**.
-2. Open **Watch in Mission Control** (or **Open in Mission Control**) on the new change to follow classification, the forecast and the analyst's investigation. The worker must remain running.
+2. Open **Watch in Mission Control** (or **Open in Mission Control**) on the new change to follow classification, the forecast and the analyst's investigation. Open **Simulation** for the cash paths and **Fix lab** for the options DeepSeek tested.
 3. Check **Action outcomes** and [Mailpit](http://127.0.0.1:8025) for any captured reminders. Eligible tested free reminders can be sent automatically to Mailpit; paid offers and other decisions require review. Review and approve any proposed terms in the dashboard.
 
-A forecast can find no action is needed, or an investigation can be incomplete or unresolved; an email or solution is not guaranteed. Mailpit messages are local captures, not actual deliveries. The Mission Control **Run the demo** button is a separate self-cleaning simulation and removes injected incidents, including earlier ones.
+The agent investigates when the forecast crosses the risk limit. Other runs may continue monitoring or report a remaining gap. For a seeded investigation with live DeepSeek calls, use Mission Control's **Run the demo** or `python -m app.mission --scenario demo` after steps 1–3. That route shows simulated fixes and guardrail decisions and cleans up the injected incidents. The email-triggered route above records actual Mailpit captures.
+
+## Offline tests
+
+From a clone with the Python dependencies installed, run:
+
+```bash
+mkdir -p out
+PYTHONPATH=tests python -m test_analyst_scenarios > out/judge-scenarios.json
+```
+
+These tests run the real forecast and analyst tools with **scripted model responses**. They exercise a free plan, a financing plan and an unresolved gap with zero LLM calls or charges. They require only the Python portion of step 1. For real model decisions, see the [demo video trace](traces/demo-video-trace.md) or follow the live quick start.
+
+## Run evidence
+
+- **Live DeepSeek run:** 17 tool calls and four automatic Mailpit captures in 2 minutes 23 seconds. The owner later approved simulated credit in a separate step. The run used 132,614 tokens, about 0.0077 Adaption credits at the rate recorded in the repo assuming uncached input. [Readable trace](traces/demo-video-trace.md) · [Structured tool log and receipts](traces/demo-video-trace.json)
+- **Trap Pack:** Earlier inbox tests, known limitations and per-input audit traces. [Results and traces](tests/trap-pack/RESULTS.md)
 
 ## Troubleshooting
 
 - **Dashboard cannot connect:** ensure the API is running, check [API health](http://127.0.0.1:8000/api/health), and use the exact `DASHBOARD_API_TOKEN` from `.env`.
-- **Nothing happens after a test email:** confirm Mailpit and the worker are running, then check their terminal output and the forecast activity in the dashboard. Check your Adaption key and credits if the investigation fails.
+- **Nothing happens after a test email:** confirm Mailpit and the worker are running, then check the launcher output and the forecast activity in the dashboard. Check your Adaption key and credits if the investigation fails.
 - **No reminders appear:** check the investigation and action status. Automatic reminders apply only to eligible Mailpit demo cases; some outcomes need approval or produce no email.
 - **Database connection fails:** check all three Supabase values and try the Session pooler URI. Do not reset a shared database.
 
-Further details: [analyst handoff](docs/analyst-handoff.md), [forecast](docs/forecast.md), [safety](docs/SAFETY.md), [contributing](CONTRIBUTING.md) and [MIT license](LICENSE). This is a local prototype using synthetic data, not a production finance system.
+See the [analyst handoff](docs/analyst-handoff.md), [forecast](docs/forecast.md), [safety](docs/SAFETY.md), [contributing](CONTRIBUTING.md) and [MIT license](LICENSE). This is a local prototype using synthetic data, not a production finance system.
