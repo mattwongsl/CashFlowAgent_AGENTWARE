@@ -1,6 +1,6 @@
 # Headroom AI — your personal cashflow analyst Agent
 
-Headroom AI is a cash-flow analyst for small businesses. It reads the ledger and inbox, then runs 5,000 Monte Carlo simulations to forecast daily cash over the next 91 days and flag when the business could fall short.
+Headroom AI is a cash-flow analyst for small businesses. It classifies incoming emails for payment promises, delays, invoice disputes and other payment updates, then checks the sender and invoice against the ledger. It combines validated signals with the books and runs 5,000 Monte Carlo simulations to forecast daily cash over the next 91 days and flag when the business could fall short.
 
 When risk crosses the owner's limit, DeepSeek investigates the invoices, bills and payment evidence behind the gap. It tests reminders, bill rescheduling, discounts and financing on the same simulated paths, then reports each plan's impact and cost. Headroom can send eligible reminders automatically and track payment follow-up. Paid offers and borrowing require owner approval.
 
