@@ -11,6 +11,8 @@ from . import repository as repo
 from app import outbound_email
 
 app = FastAPI(title='Agentware dashboard API', docs_url=None, redoc_url=None, openapi_url=None)
+from .mission_api import router as mission_router  # noqa: E402
+app.include_router(mission_router)
 origins = [x.strip() for x in os.getenv('DASHBOARD_CORS_ORIGINS', 'http://localhost:5173').split(',') if x.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=['GET', 'POST'], allow_headers=['Authorization', 'Content-Type'])
 

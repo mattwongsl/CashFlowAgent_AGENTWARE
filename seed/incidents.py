@@ -40,10 +40,12 @@ WEIGHTS = {"late_payment": 3, "dispute": 2, "breakdown": 2, "rush_order": 2, "ta
            "price_hike": 1, "lost_customer": 1, "customer_bust": 1}
 # Scripted scenarios: the same problems every time, so the rehearsal is reliable.
 SCENARIOS = {
-    # demo: the repair alone is absorbed; FreshMart's email tips it into a gap; fixable without borrowing
+    # demo: FreshMart pays late, the press breaks and CRA sends a reassessment: a cash gap the agent can
+    # close without borrowing (tuned on a fresh healthy seed: ~20% risk -> ~9% with non-bank fixes)
     "demo": [("late_payment", {"customer": "FreshMart", "delay_days": 55}),
-             ("breakdown", {"amount": 20000, "due_in": 9})],
-    # demo3: harder: the same plus a CRA reassessment; needs the overdraft on top of the other fixes
+             ("breakdown", {"amount": 30000, "due_in": 9}),
+             ("tax_surprise", {"amount": 18000, "due_in": 30})],
+    # demo3: the hard case: same kinds, bigger repair and tax bill; needs the overdraft on top of other fixes
     "demo3": [("late_payment", {"customer": "FreshMart", "delay_days": 55}),
               ("breakdown", {"amount": 34000, "due_in": 9}),
               ("tax_surprise", {"amount": 20000, "due_in": 30})],
@@ -153,7 +155,7 @@ def late_payment(w: World, inc_id: str, p: Row) -> Incident:
     delay = int(p.get("delay_days") or w.rng.randint(30, 55))
     new_date = max(inv["due_date"], w.today) + timedelta(days=delay)
     body = (f"Good morning,\n\nPlease note that our supplier payment cycle has moved. Invoice {inv['invoice_number']} "
-            f"({_money(inv['outstanding'])}) has been rescheduled.\n\nWe will pay invoice {inv['invoice_number']} on "
+            f"has been rescheduled.\n\nWe will pay invoice {inv['invoice_number']} ({_money(inv['outstanding'])}) on "
             f"{new_date.isoformat()}.\n\nThis date is final and cannot be expedited." + _sig(c))
     e = _email(w, inc_id, sender=c, name=f"{c['name']} AP", subject=f"Payment cycle change – Invoice {inv['invoice_number']}",
                body=body, category="payment_promise", invoice_id=inv["id"], promised=new_date)
@@ -344,10 +346,11 @@ def _write(conn, inc: Incident, w: World, mode: str, seed: int | None) -> None:
 def inject(plan: list[tuple[str, Row]], *, mode: str = "scripted", seed: int | None = None, dry_run: bool = False) -> list[Incident]:
     """Inject each (kind, params) as today's new data. Returns the incidents (ground truth)."""
     from db.connection import get_connection
-    rng = random.Random(seed if seed is not None else S.SEED + 99)
     with get_connection() as conn:
-        w = load_world(conn, rng)
         existing = conn.execute("select count(*) from incidents").fetchone()[0]
+        # same seed + same database state -> same incidents; a second run never reuses message ids
+        rng = random.Random(f"{seed if seed is not None else S.SEED + 99}:{existing}")
+        w = load_world(conn, rng)
         # don't hit the same invoice/customer twice across separate injector runs
         for (params,) in conn.execute("select params from incidents").fetchall():
             for inv in w.open_invoices:

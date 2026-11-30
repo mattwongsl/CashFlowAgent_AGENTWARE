@@ -71,7 +71,10 @@ def remove_incidents(conn) -> int:
     for (aff,) in rows:
         aff = aff or {}
         if aff.get("email_message_ids"):
-            conn.execute("delete from emails where message_id = any(%s)", (aff["email_message_ids"],))
+            ids = aff["email_message_ids"]
+            conn.execute("delete from payment_signals where source_email_id = any(%s)", (ids,))
+            conn.execute("delete from processed_emails where message_id = any(%s)", (ids,))
+            conn.execute("delete from emails where message_id = any(%s)", (ids,))
         if aff.get("invoice_ids"):
             conn.execute("delete from invoice_lines where invoice_id = any(%s)", (aff["invoice_ids"],))
             conn.execute("delete from invoices where id = any(%s)", (aff["invoice_ids"],))
