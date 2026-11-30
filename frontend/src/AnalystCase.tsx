@@ -37,9 +37,21 @@ function Simulation({tool, result}: {tool: string; result: Row}) {
   const customer = object(result.customer_outcomes);
   const supplier = object(result.supplier_outcomes);
   const idea = object(result.with_idea);
+  const prerequisites = Array.isArray(result.prerequisite_tests) ? result.prerequisite_tests.map(object) : [];
   return <>
     <strong>{label(tool)}</strong>
     {typeof result.p_shortfall_91d_after === 'number' && <p>91-day risk {risk(result.p_shortfall_91d_after)}</p>}
+    {prerequisites.length > 0 && <details>
+      <summary>Free comparisons included in this test</summary>
+      <ul>{prerequisites.map(test => <li key={text(test.test_id)}>
+        Test {text(test.test_id)} · 91-day risk {risk(test.p_shortfall_91d_after)}
+        {Array.isArray(test.actions) && <ul>{test.actions.map(object).map(action =>
+          <li key={`${text(action.type)}-${text(action.target_id)}`}>
+            {label(text(action.type))} · {label(text(action.target_type))} {text(action.target_id)}
+          </li>
+        )}</ul>}
+      </li>)}</ul>
+    </details>}
     {Object.keys(customer).length > 0 && <ul>
       <li>If the customer pays by the deadline {risk(object(customer.pays_by_deadline).p_shortfall_91d_after)}</li>
       <li>If the receipt stays unpaid {risk(object(customer.misses_deadline_and_remains_unpaid).p_shortfall_91d_after)}</li>
@@ -65,7 +77,12 @@ export function AnalystCase({data}: {data: AnalystCaseResult}) {
   const status = current?.decision === 'rejected' ? 'rejected'
     : current?.actions.length && current.actions.every(action => action.status === 'done') ? 'done'
     : current?.decision === 'approved' ? 'approved' : plan?.status ?? report.investigation_status ?? report.status;
-  const simulations = report.trace.filter(row => row.tool.startsWith('test_') && !row.result.error);
+  const simulations = report.trace.flatMap(({tool, result}) => {
+    if (tool === 'test_plans' && Array.isArray(result.plans)) {
+      return result.plans.map(object).filter(plan => !plan.error).map(plan => ({tool: 'test_fixes', result: plan}));
+    }
+    return tool.startsWith('test_') && !result.error ? [{tool, result}] : [];
+  });
   return <section className="panel analyst-case" aria-labelledby="analyst-title">
     <div className="section-head">
       <div><h2 id="analyst-title">Cash-risk investigation</h2><p className="muted">Business date {report.baseline.as_of}</p></div>
