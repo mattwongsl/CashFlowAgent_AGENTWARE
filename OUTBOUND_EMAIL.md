@@ -50,7 +50,7 @@ Review and approve that message’s plan directly below its timeline. The action
 outcomes show the recorded Mailpit capture or ledger schedule change. Plans
 that still need lender confirmation show that status separately.
 
-## Connect Gmail
+## Connect Gmail (OPTIONAL)
 
 1. Enable the Gmail API in a Google Cloud project. Configure the OAuth consent
    screen and, while in testing, add the intended sender as a test user.
