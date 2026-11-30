@@ -1,35 +1,28 @@
 # Email extraction setup
 
-Newly received emails enqueue a forecast in the same database transaction as
-extraction, including emails without validated signals. Initial seed-backlog
-emails do not create forecast jobs; released held-back messages and messages
-inserted after the seed do. Seed injections that add bills or invoices
-enqueue one forecast per injection transaction. Apply the updated schema to a development database,
-then run `python -m scripts.watch_email_forecasts` while monitoring is desired.
-Each queued email uses its stable message ID as the analyst event ID; the
-worker retries incomplete investigations with backoff (at most three attempts)
-and recovers expired claims. The
-Mailpit watcher also runs one queued forecast per poll. Forecasting uses the Toronto
-date when the signal was processed, so late-arriving mail includes the signal.
-This does not implement Gmail inbox sync or automatic email/calendar actions.
+Follow [README.md](README.md) to configure a development database and Adaption,
+then run `python -m scripts.run_local_demo` from the activated environment. The
+launcher starts Mailpit, the API, the frontend and the **Mailpit-only** worker.
+Keep its terminal open. The worker imports and processes incoming Mailpit
+messages, runs queued forecasts and captures eligible outbound actions locally.
 
-The 30-second interval checks for queued work; it does not run a forecast when
-the queue is empty. Agent actions shows recent forecast activity and failures.
-For changes injected before this version, run `python -m scripts.queue_forecast`
-once to queue the current snapshot. A forecast worker must be running. Queue
-retries stop after three failures; inspect the issue before manually requeuing.
+Processing a new eligible email can enqueue a forecast in the same database
+transaction as its terminal extraction outcome, including an email without a
+validated signal. Initial seed-backlog emails do not create forecast jobs;
+released held-back messages and messages inserted after the seed do. Seed
+injections that add bills or invoices enqueue a separate forecast. Each queued
+email uses its stable message ID as the analyst event ID. Jobs retry incomplete
+investigations with backoff, up to three attempts, and expired claims can be
+recovered. The worker polls for work; it does not forecast on every poll.
+Check **Agent actions** for forecast activity and failures.
 
-For the seeded database inbox, run
-`python -m scripts.watch_seed_emails --since YYYY-MM-DD`. The date is the
-earliest Toronto receipt date to process; choose it deliberately to avoid
-processing the historical seed backlog. Held-back emails released by
-`scripts/drip_email.py` retain their original receipt date, so set `--since`
-early enough to include them. Leave the watcher running. It polls visible seed
-emails, runs extraction, and processes one queued forecast each cycle.
-Within the eligible date range, the seed watcher processes the newest
-unprocessed messages first, up to `--limit` per poll. A sustained stream of
-new messages can delay older backlog items. The date filter still applies;
-held-back messages retain their original receipt dates.
+The seed inbox watcher is a separate workflow:
+`python -m scripts.watch_seed_emails --since YYYY-MM-DD`. It selects visible
+post-seed or released seed messages within the date range, newest insertions
+first. Choose `--since` no later than the seeded books date; released story
+emails retain their original receipt dates. **Do not run it for the standard
+Mailpit-only demo:** it attempts approved plan emails through Gmail by default.
+Gmail inbox sync also exists as an optional, separately authorized workflow.
 
 The DeepSeek adapter through Adaption Labs proposes signals; deterministic code checks evidence and
 accounting records. The model never gets database access. Emails are sent to
@@ -60,10 +53,10 @@ still contain historical `gemini_*` error codes.
 
 `processed_emails` contains the status, attempts, and raw structured proposal
 for review. Validated signals and explicitly `unverified` model observations are written to `payment_signals`.
-New processing does not route uncertain outcomes to `review_required`; existing review records
-remain unchanged and are not automatically reprocessed. The forecast reads unverified signals too.
-An observation without a matched invoice, or with an unsupported type, is ignored by the current forecast.
-A linked but unverified signal can change forecast results; it is not proof of payment. Failures are retried on a later command invocation up to three claims.
+The cash-risk analyst passes only validated signals into its forecast. Unverified
+observations remain available for review and are not proof of payment. New
+processing does not route uncertain outcomes to `review_required`; existing
+review records remain unchanged and are not automatically reprocessed. Failures are retried on a later command invocation up to three claims.
 Workers use ten-minute leases. Avoid running the older filter script with
 `--save-exclusions` while extraction workers are running.
 
@@ -90,10 +83,11 @@ database; it runs inside a transaction and rolls back its test data.
 
 ## Local Mailpit
 
-Start `mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025` and open
-http://localhost:8025. Start `python -m scripts.watch_email_forecasts --inbox mailpit`
-in another terminal to process incoming messages, forecast changes and capture approved
-outgoing messages locally. It leaves the seeded inbox backlog alone. DeepSeek usage may incur charges.
+The launcher in the README starts Mailpit and the worker together. Open
+http://localhost:8025 and use **Control Center** to send a test message. If you
+run services separately, use `mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025`
+and `python -m scripts.watch_email_forecasts --inbox mailpit --outbox mailpit`.
+The worker leaves the seeded inbox backlog alone. DeepSeek usage may incur charges.
 
 For a test message, use `python -m scripts.simulate_incoming_email --as-of
 YYYY-MM-DD --invoice NB-12345 --scenario promise`, substituting the current

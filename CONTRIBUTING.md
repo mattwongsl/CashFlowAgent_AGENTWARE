@@ -1,9 +1,13 @@
 # Working on this repo (team of 3)
 
+For first-time setup and the standard Mailpit demo, follow [README.md](README.md).
+The launcher starts Mailpit, the API, the Mailpit-only worker and the frontend;
+keep its terminal open. Gmail is an optional separate integration.
+
 ## Code goes in git, data doesn't
 
 The repo holds the schema, the seed script and the app code. **`.env` is never committed**: share the
-values privately (password manager or DM). `credentials.json` / `token.json` (Gmail) are git-ignored too.
+values privately (password manager or DM). Optional Gmail `credentials.json` and `token.json` are git-ignored too.
 
 ## The seed is deterministic
 
@@ -49,12 +53,15 @@ us the demo stat: *"N emails in, M passed the free filter, K reached the model."
 
 ```bash
 git pull
-python -m db.apply_schema            # only if schema.sql changed
-python -m seed.seed --reset          # only if seed/scenario changed
-python -m db.reset --agent-only --yes
-python scripts/drip_email.py         # release a held-back story email
-python -m scripts.inject_incidents --scenario demo   # healthy mode: inject the demo problems
+python -m db.apply_schema            # when schema.sql changed; check the target database first
+python -m scripts.run_local_demo      # standard Mailpit workflow; Ctrl+C stops the services
 ```
+
+Reset or reseed only when needed and only on your own disposable database, or after the team
+agrees on a shared reset. `python -m seed.seed --reset` wipes the seeded tables;
+`python -m db.reset --agent-only --yes` clears agent state and injected incidents.
+The seed injector and seed watcher are separate from the Mailpit workflow; the seed watcher
+uses Gmail by default for approved plan emails, so don't start it for a Mailpit-only demo.
 
 ## `app/db.py` is the contract between us
 
@@ -69,7 +76,7 @@ Never pass `gt_*` email columns to the agent or the LLM. They exist only for sco
 | Person | Owns |
 |--------|------|
 | A | Data and the **Monte Carlo simulation** (sampling from `avg/std_days_late`, weekly p10/p50/p90, P(balance < 0)) |
-| B | **Email pipeline**: free filter → classify → extract (promise / dispute / remittance → `payment_signals`), then the Gmail source |
+| B | **Email pipeline**: free filter → classify → extract (promise / dispute / remittance → `payment_signals`) and Mailpit demo integration |
 | C | **Actions**: reminders, rescheduling bills, discount vs overdraft vs invoice finance, owner approval flow, frontend |
 
 ## Branching
@@ -87,8 +94,10 @@ Whichever way you go, keep `main` runnable: schema, seed and `verify_seed.py` mu
 
 ## Before the demo
 
-1. On the **shared demo project**: `python -m seed.seed --reset` (full reseed, fresh dates).
-2. `python -m db.reset --agent-only --yes`
-3. `python scripts/verify_seed.py`: check that "STORY CONDITIONS: ALL OK" appears and that 2 emails are held back.
-4. **Wake the free Supabase project the day before.** Free projects pause after about a week of
-   inactivity, and un-pausing takes a few minutes.
+1. Check the target database and coordinate any shared reset with the team. On a fresh personal
+   sandbox, apply the schema and seed once as described in the README.
+2. Enable `demo_auto_reminders` on the intended demo sandbox as described in the README and run
+   `python -m scripts.run_local_demo`.
+3. Check the launcher output, Control Center, and Mailpit. A run can monitor or finish without a
+   reminder; the older story-mode checks do not apply to every seed mode.
+4. Check the Supabase project is active before the demo; a paused project may take time to resume.
