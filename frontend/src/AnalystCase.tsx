@@ -1,4 +1,6 @@
 import type {AnalystAction, AnalystCaseResult, Row} from './types/api';
+import {useState} from 'react';
+import {post} from './services/api';
 
 const currency = new Intl.NumberFormat('en-CA', {style: 'currency', currency: 'CAD'});
 const money = (amount: unknown) => typeof amount === 'number' ? currency.format(amount) : '—';
@@ -67,7 +69,9 @@ function Simulation({tool, result}: {tool: string; result: Row}) {
   </>;
 }
 
-export function AnalystCase({data}: {data: AnalystCaseResult}) {
+export function AnalystCase({data, token}: {data: AnalystCaseResult; token?: string}) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const {report, plan_state: current} = data;
   if (!report) return <section className="panel analyst-case">
     <h2>Cash-risk investigation</h2><p className="muted">No analyst run has been saved for {data.as_of}.</p>
@@ -108,6 +112,16 @@ export function AnalystCase({data}: {data: AnalystCaseResult}) {
       {plan.actions.length > 0 && plan.plan_id && <p className="muted analyst-draft">Plan ID {plan.plan_id}</p>}
       {typeof plan.test?.risk_basis === 'string' && <p className="muted">{plan.test.risk_basis}</p>}
       {current?.decided_at && <p className="muted">Client decision recorded {new Date(current.decided_at).toLocaleString()}.</p>}
+      {token && plan.plan_id && current && !current.decision && current.terms && <div>
+        <p>Review the full plan terms before deciding.</p>
+        <details><summary>Full plan terms</summary><pre>{JSON.stringify(current.terms, null, 2)}</pre></details>
+        {(['approved', 'rejected'] as const).map(decision => <button key={decision} disabled={busy} onClick={async () => {
+          setBusy(true); setError('');
+          try { await post(`action-plans/${encodeURIComponent(plan.plan_id!)}/decision`, token, {decision, terms: current.terms}); window.location.reload(); }
+          catch (e) { setError((e as Error).message); setBusy(false); }
+        }}>{decision === 'approved' ? 'Approve bundle' : 'Reject bundle'}</button>)}
+        {error && <p role="alert">{error}</p>}
+      </div>}
       {plan.actions.length > 0 && <ul className="analyst-actions">
         {plan.actions.map((action, index) => <li key={`${action.type}-${action.target_id}-${index}`}>
           <div><strong>{label(action.type)}</strong><p className="muted">{label(action.target_type)} {action.target_id ?? ''}</p></div>

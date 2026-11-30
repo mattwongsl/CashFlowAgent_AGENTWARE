@@ -101,6 +101,13 @@ def completion(content=None, tool_calls=None, usage=(1000, 200, 100)):
 
 
 class AdaptionClientTests(Quiet):
+    def setUp(self):
+        super().setUp()
+        # These fake-HTTP unit tests do not depend on a live Supabase kill switch.
+        stopper = unittest.mock.patch('app.control.is_killed', return_value=False)
+        stopper.start()
+        self.addCleanup(stopper.stop)
+
     def test_structured_output_request_and_credits(self):
         seen = {}
 

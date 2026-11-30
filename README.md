@@ -75,13 +75,13 @@ python scripts/drip_email.py            # release the next held-back story email
 ### Run the email filter and extraction
 
 From the project root, activate your virtual environment and install the requirements. Configure
-`SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_DB_URL` and `GEMINI_API_KEY` in `.env`
-(see `.env.example`); optionally set `GEMINI_MODEL`. Apply the current schema if the database has
+`SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_DB_URL` and `ADAPTION_API_KEY` in `.env`
+(see `.env.example`); optionally set `EMAIL_EXTRACTION_MODEL`. Apply the current schema if the database has
 not yet been updated: `python -m db.apply_schema`. This applies the full schema file, including
 updates to existing functions and views; review it and confirm the target database first. Applying
 the schema does not require resetting or reseeding.
 
-1. Preview the filter without writes or Gemini calls:
+1. Preview the filter without writes or model calls:
 
    ```bash
    python -m scripts.filter_emails
@@ -97,9 +97,9 @@ the schema does not require resetting or reseeding.
    ```
 
    Add `--as-of YYYY-MM-DD` to select a Toronto business date. `--limit` is the maximum number of
-   messages claimed (including messages the filter excludes), not the number of Gemini calls. The
-   command filters first, sends passing email content to Gemini, validates the proposed signals, and
-   writes outcomes to `processed_emails` and validated or unverified observations to `payment_signals`. Gemini usage may
+   messages claimed (including messages the filter excludes), not the number of model calls. The
+   command filters first, sends passing email content to DeepSeek via Adaption Labs, validates the proposed signals, and
+   writes outcomes to `processed_emails` and validated or unverified observations to `payment_signals`. DeepSeek usage may
    incur charges. Run the command again to process additional eligible emails. Messages requiring
    review are saved as unverified observations; failures can be retried up to the configured attempt limit.
    Existing `review_required` records are not automatically reprocessed. Unverified linked observations
@@ -252,7 +252,7 @@ From Python: `run_forecast`, `evaluate_changes`, `rank_fixes` and `size_facility
 
 ## Models
 
-- **Email reader:** Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`), unchanged.
+- **Email reader:** DeepSeek via Adaption Labs (`ADAPTION_API_KEY`, optional `EMAIL_EXTRACTION_MODEL`).
 - **Agent:** Adaption Labs, `deepseek-v4-flash` by default (`ADAPTION_API_KEY`, `ADAPTION_MODEL`). Use
   `app.llm.AdaptionClient().chat(messages, schema=..., tools=...)`. It gives structured output
   (validated), returns tool calls without running them, respects the kill switch, and audits credits
@@ -304,6 +304,6 @@ action statuses. Event log rows are shown as stored. Customer creation timestamp
 seed time.
 
 Forecast-linked reminder drafts can be reviewed in the dashboard and sent using a connected Gmail account, with a local Mailpit copy. See [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md) for OAuth setup, operation, and prototype limitations. The existing schema is not a production delivery ledger; sending requires stronger authorization, durable attempts and reconciliation. Never interpret a Mailpit capture as actual delivery. This dashboard does not alter the forecasting algorithm or inbound email pipeline.
-Analyst plan actions are intentionally blocked in the Gmail sender until a plan-aware executor can enforce the exact bundle approval and terms. The earlier standalone reminder workflow remains available.
+Approved analyst-plan reminders and discount offers can be sent by the plan email executor; see [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md). Other action types are not automatically dispatched.
 Drafts are displayed from action `draft_text`. The executor owns recipient resolution,
 dispatch state, and delivery tracking.

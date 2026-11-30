@@ -1,6 +1,11 @@
 export async function get<T>(path:string, token:string, params:Record<string,string>):Promise<T>{
  const response=await fetch(`/api/${path}?${new URLSearchParams(params)}`,{headers:{Authorization:`Bearer ${token}`}});
- if (!response.ok) throw new Error(response.status===401?'Access key is missing or invalid.':'Could not load business data. Check the backend connection.');
+ if (!response.ok) {
+  if(response.status===401) throw new Error('Access key is missing or invalid.');
+  if(response.status===503) throw new Error('The backend could not load business data (503). Check Supabase settings and the database schema.');
+  if(response.status===404) throw new Error('The backend endpoint was not found (404). Check that the backend was restarted after updating.');
+  throw new Error(`Could not load business data (HTTP ${response.status}). Check the backend terminal.`);
+ }
  return response.json() as Promise<T>;
 }
 

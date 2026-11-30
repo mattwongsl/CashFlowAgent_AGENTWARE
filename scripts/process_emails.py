@@ -1,9 +1,9 @@
-"""Process a small inbox batch with Gemini; this writes processing outcomes."""
+"""Process a small inbox batch with DeepSeek; this writes processing outcomes."""
 import argparse
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from app.email_pipeline.extractor import GeminiExtractor
+from app.email_pipeline.extractor import DeepSeekExtractor
 from app.email_pipeline.service import process_batch
 
 
@@ -14,7 +14,7 @@ def main():
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit must be positive")
-    print(process_batch(GeminiExtractor(), args.as_of, args.limit))
+    print(process_batch(DeepSeekExtractor(), args.as_of, args.limit))
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ def analyst_case(day):
             if isinstance(decision, list):
                 decision = decision[0] if decision else None
             state = {
+                'terms': plan['terms'], 'requires_client_approval': plan['requires_client_approval'],
                 'decision': decision['decision'] if decision else None,
                 'decided_at': decision['decided_at'] if decision else None,
                 'actions': [{'id': item['id'], 'status': item['status'], 'type': item['type'],
@@ -58,8 +59,39 @@ def actions(day):
     return records('actions', 'id,forecast_run_id,type,target_type,target_id,cost,risk_removed,status,draft_text,created_at,plan_id', 'created_at', day)
 
 
+def forecast_activity():
+    fields = 'business_date,status,attempts,created_at,completed_at,available_at,last_error'
+    emails = (db.client().table('email_forecast_queue').select(fields).order('created_at', desc=True).limit(8).execute().data or [])
+    changes = (db.client().table('seed_forecast_queue').select(fields + ',trigger').order('created_at', desc=True).limit(8).execute().data or [])
+    processed = (db.client().table('processed_emails').select('status,attempts,processed_at,error_code,classification')
+                 .order('processed_at', desc=True).limit(8).execute().data or [])
+    items = ([{**item, 'source': 'email forecast'} for item in emails]
+             + [{**item, 'source': 'business change'} for item in changes]
+             + [{'source': 'email extraction', 'trigger': item.get('classification'), 'status': item.get('status'),
+                 'attempts': item.get('attempts'), 'created_at': item.get('processed_at'), 'last_error': item.get('error_code')}
+                for item in processed])
+    items.sort(key=lambda x: x.get('created_at') or '', reverse=True)
+    return {'items': items[:10]}
+
+
 def events(day):
     return records('event_log', 'id,ts,step,details', 'ts', day)
+
+
+def outbound_emails(day):
+    rows = records('emails', 'message_id,thread_id,to_address,subject,body_text,received_at,source,labels', 'received_at', day)
+    result = []
+    for row in rows:
+        if row.get('source') != 'outbound_gmail':
+            continue
+        labels = row.get('labels') or []
+        thread = row.get('thread_id') or ''
+        action = db.get_action(int(thread[7:])) if thread.startswith('action:') and thread[7:].isdigit() else None
+        case = db.get_cash_risk_case(action['plan_id']) if action and action.get('plan_id') else None
+        rationale = ((case or {}).get('recommendation') or {}).get('rationale')
+        result.append({**row, 'submitted_at': row.get('received_at'), 'status': 'accepted by Gmail' if 'gmail_accepted' in labels else 'outcome unconfirmed',
+                       'reason': rationale or (f"{action['type']} for {action['target_type']} {action['target_id']}" if action else 'Action unavailable')})
+    return result
 
 
 def customers(day):

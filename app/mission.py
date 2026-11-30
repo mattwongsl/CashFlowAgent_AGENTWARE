@@ -9,7 +9,7 @@
 
 Steps (each one is an audited event with run_id = mission id, so Mission Control can stream it):
   1. mission.incident   problems arrive as ordinary data (emails, bills, orders), if a scenario is given
-  2. email.*            the real email pipeline (filter -> Gemini -> validator) reads the new emails
+  2. email.*            the real email pipeline (filter -> DeepSeek -> validator) reads the new emails
   3. mission.forecast   5,000 simulated futures, 91-day risk, cash gaps and their causes
   4. agent.*            above the risk limit: the cash-risk analyst (DeepSeek via Adaption) investigates;
                         every model turn, tool call and tool result is logged as it happens
@@ -278,12 +278,12 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
                 from app.email_pipeline.service import process_batch
                 try:
                     if extractor is None:
-                        from app.email_pipeline.extractor import GeminiExtractor
-                        extractor = GeminiExtractor()
+                        from app.email_pipeline.extractor import DeepSeekExtractor
+                        extractor = DeepSeekExtractor()
                     counts = process_batch(extractor, as_of, limit=len(new_emails), only_ids=new_emails)
                 except control.Killed:
                     raise
-                except Exception as exc:                               # e.g. no Gemini key: the forecast still runs
+                except Exception as exc:                               # e.g. no Adaption key: the forecast still runs
                     counts = {"error": type(exc).__name__}
                     _event(m, "mission.warning", reason=f"email pipeline unavailable ({type(exc).__name__}); "
                                                         "continuing with bills and orders only")

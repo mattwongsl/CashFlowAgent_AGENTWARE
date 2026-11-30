@@ -58,7 +58,7 @@ The same `--seed` gives the same mix.
 - **Emails are written so a correct email pipeline can read them.** They come from the customer's
   real address and use ISO dates, plain amounts and the invoice number.
   - The `insolvency`, `customer_lost` and `price_change` signal types are new. The email extractor
-    (`app/email_pipeline/models.py`) needs them added before Gemini can produce them; until then the
+    (`app/email_pipeline/models.py`) needs them added before the extractor can produce them; until then the
     demo can use `--oracle` or `--signal`.
 
 ## Results on today's healthy seed (2026-11-28)

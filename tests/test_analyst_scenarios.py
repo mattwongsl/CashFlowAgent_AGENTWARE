@@ -99,7 +99,7 @@ class AnalystScenarioTest(unittest.TestCase):
         for report in (free, mixed, hard):
             self.assertLessEqual(report["before_incident_risk"], CONFIG.risk_threshold)
             self.assertGreater(report["baseline"]["risk_91d"], CONFIG.risk_threshold)
-        self.assertEqual(free["recommendation"]["status"], "approved")
+        self.assertEqual(free["recommendation"]["status"], "awaiting_approval")
         self.assertEqual(len(free["recommendation"]["actions"]), 2)
         self.assertEqual(free["simulated_execution"]["risk_after"], free["recommendation"]["test"]["p_shortfall_91d_after"])
         self.assertEqual(mixed["recommendation"]["status"], "awaiting_approval")
@@ -132,7 +132,7 @@ class AnalystScenarioTest(unittest.TestCase):
         with patch.object(analyst, "MAX_TOOL_CALLS", 6):
             free = run_scenario("free")
         self.assertEqual(free["recommendation"]["selection_source"], "simulator_at_tool_limit")
-        self.assertEqual(free["recommendation"]["status"], "approved")
+        self.assertEqual(free["recommendation"]["status"], "awaiting_approval")
         with patch.object(analyst, "MAX_TOOL_CALLS", 8):
             hard = run_scenario("unresolved")
         self.assertEqual(hard["recommendation"]["selection_source"], "simulator_at_tool_limit")

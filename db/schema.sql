@@ -260,6 +260,75 @@ begin
   return found;
 end $$;
 
+-- Pending forecasts are created in the same transaction as validated signals.
+create table if not exists email_forecast_queue (
+  message_id text primary key references emails(message_id) on delete cascade,
+  business_date date not null,
+  status text not null default 'pending',
+  claim_token text,
+  lease_until timestamptz,
+  attempts integer not null default 0,
+  completed_at timestamptz
+);
+alter table email_forecast_queue add column if not exists created_at timestamptz not null default now();
+alter table email_forecast_queue add column if not exists available_at timestamptz not null default now();
+alter table email_forecast_queue add column if not exists last_error text;
+
+create table if not exists seed_forecast_queue (
+  event_id text primary key, trigger text not null check (trigger in ('bill','invoice_change','manual')),
+  business_date date not null, status text not null default 'pending', claim_token text,
+  lease_until timestamptz, attempts integer not null default 0, completed_at timestamptz,
+  created_at timestamptz not null default now(), available_at timestamptz not null default now(), last_error text
+);
+
+create or replace function claim_email_forecast(p_token text)
+returns setof email_forecast_queue language plpgsql security invoker as $$
+begin
+  update email_forecast_queue set status='failed', claim_token=null, lease_until=null, last_error='attempts_exhausted'
+    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()));
+  return query update email_forecast_queue q set status='processing', claim_token=p_token,
+    lease_until=now()+interval '30 minutes', attempts=q.attempts+1
+  where q.message_id=(select x.message_id from email_forecast_queue x
+    where x.attempts < 3 and ((x.status='pending' and x.available_at <= now()) or (x.status='processing' and x.lease_until < now()))
+    order by x.business_date, x.message_id for update skip locked limit 1)
+  returning q.*;
+end $$;
+revoke execute on function claim_email_forecast(text) from public;
+
+create or replace function claim_seed_forecast(p_token text)
+returns setof seed_forecast_queue language plpgsql security invoker as $$
+begin
+  update seed_forecast_queue set status='failed', claim_token=null, lease_until=null, last_error='attempts_exhausted'
+    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()));
+  return query update seed_forecast_queue q set status='processing', claim_token=p_token,
+    lease_until=now()+interval '30 minutes', attempts=q.attempts+1
+  where q.event_id=(select x.event_id from seed_forecast_queue x
+    where x.attempts < 3 and ((x.status='pending' and x.available_at <= now()) or (x.status='processing' and x.lease_until < now()))
+    order by x.created_at, x.event_id for update skip locked limit 1)
+  returning q.*;
+end $$;
+revoke execute on function claim_seed_forecast(text) from public;
+
+create or replace function finish_forecast_job(p_kind text, p_id text, p_token text, p_success boolean)
+returns boolean language plpgsql security invoker as $$
+begin
+  if p_kind='email' then
+    update email_forecast_queue set status=case when p_success then 'done' when attempts >= 3 then 'failed' else 'pending' end,
+      available_at=case when p_success then available_at else now()+interval '5 minutes' * power(2,least(attempts-1, 2)) end,
+      completed_at=case when p_success then now() else null end,
+      last_error=case when p_success then null else 'forecast_failed' end, claim_token=null, lease_until=null
+    where message_id=p_id and status='processing' and claim_token=p_token and lease_until > now();
+  elsif p_kind='seed' then
+    update seed_forecast_queue set status=case when p_success then 'done' when attempts >= 3 then 'failed' else 'pending' end,
+      available_at=case when p_success then available_at else now()+interval '5 minutes' * power(2,least(attempts-1, 2)) end,
+      completed_at=case when p_success then now() else null end,
+      last_error=case when p_success then null else 'forecast_failed' end, claim_token=null, lease_until=null
+    where event_id=p_id and status='processing' and claim_token=p_token and lease_until > now();
+  else raise exception 'invalid forecast job kind'; end if;
+  return found;
+end $$;
+revoke execute on function finish_forecast_job(text,text,text,boolean) from public;
+
 -- Signal writes and the final processing state commit as one transaction.
 create or replace function finish_email(p_message_id text, p_token text, p_passed boolean,
   p_classification text, p_model text, p_status text, p_signals jsonb, p_extraction jsonb)
@@ -281,6 +350,14 @@ begin
   update processed_emails set status=p_status, passed_filter=p_passed, classification=p_classification,
     model_used=p_model, extraction_result=p_extraction, processed_at=now(), claim_token=null,lease_until=null,error_code=null
   where message_id=p_message_id;
+  if p_status in ('processed','irrelevant','review_required') then
+    insert into email_forecast_queue(message_id,business_date)
+    select e.message_id, (now() at time zone 'America/Toronto')::date from emails e
+    left join seed_meta sm on sm.key='seed'
+    where e.message_id=p_message_id and (e.source <> 'seed' or e.held_back
+      or sm.updated_at is null or e.created_at > sm.updated_at)
+    on conflict (message_id) do nothing;
+  end if;
   return true;
 end $$;
 
@@ -392,11 +469,7 @@ begin
   end if;
 
   if proposals <> '[]' then
-    select coalesce(p_report#>>'{recommendation,status}' = 'awaiting_approval', false) or exists (
-      select 1 from jsonb_array_elements(proposals) a
-      where a->>'type' in ('overdraft', 'invoice_finance', 'discount_offer')
-        or (a->>'cost')::numeric > 0 or (a->>'fee')::numeric > 0
-    ) into needs_approval;
+    needs_approval := true;
     insert into action_plans(id, forecast_run_id, terms, requires_client_approval)
     values (case_key, run_id, proposals, needs_approval);
     if needs_approval then
@@ -409,7 +482,7 @@ begin
     insert into actions(forecast_run_id,type,target_type,target_id,cost,status,draft_text,details,plan_id)
     values (run_id,proposal->>'type',proposal->>'target_type',(proposal->>'target_id')::int,
             (proposal->>'cost')::numeric,p_report#>>'{recommendation,status}',
-            proposal->>'draft_text',proposal || jsonb_build_object('plan_id', case_key),case_key)
+            null,proposal || jsonb_build_object('plan_id', case_key),case_key)
     returning id into action_id;
     action_ids := action_ids || to_jsonb(action_id);
   end loop;
@@ -431,7 +504,6 @@ begin
      or p_client_actor is null or btrim(p_client_actor) = '' then raise exception 'a client decision and actor are required'; end if;
   select * into strict plan from action_plans where id = p_plan_id for update;
   if p_terms is distinct from plan.terms then raise exception 'plan terms changed'; end if;
-  if not plan.requires_client_approval then raise exception 'plan does not require client approval'; end if;
   select * into saved from action_plan_decisions where plan_id = p_plan_id;
   if found then
     if saved.decision <> p_decision or saved.client_actor <> p_client_actor then
@@ -445,6 +517,65 @@ begin
   return saved;
 end $$;
 revoke execute on function decide_action_plan(text,text,text,jsonb) from public;
+
+-- Claim and record an outbound intent in one transaction. A claimed action is
+-- never automatically reclaimed: SMTP/API timeouts can mean Gmail accepted it.
+create or replace function claim_plan_email(p_action_id int, p_details jsonb, p_invoice jsonb,
+  p_recipient text, p_sender text, p_subject text, p_body text, p_message_id text)
+returns boolean language plpgsql security invoker set search_path=public as $$
+declare item actions%rowtype; plan action_plans%rowtype; inv invoices%rowtype; customer customers%rowtype;
+begin
+  select * into item from actions where id=p_action_id for update;
+  if not found or item.plan_id is null or item.status is distinct from 'approved'
+    or item.type not in ('reminder','discount_offer') or item.target_type <> 'invoice'
+    or item.details is distinct from p_details then return false; end if;
+  select * into strict plan from action_plans where id=item.plan_id for share;
+  if not exists (select 1 from action_plan_decisions d where d.plan_id=plan.id
+      and d.decision='approved' and d.terms=plan.terms)
+    or not exists (select 1 from jsonb_array_elements(plan.terms) t where t = item.details - 'plan_id')
+    then return false; end if;
+  select * into inv from invoices where id=item.target_id for share;
+  if not found or inv.status not in ('sent','overdue','partially_paid') or inv.amount-coalesce(inv.amount_paid,0) <= 0
+    or inv.customer_id is distinct from (p_invoice->>'customer_id')::int
+    or inv.invoice_number is distinct from p_invoice->>'invoice_number'
+    or inv.due_date is distinct from (p_invoice->>'due_date')::date
+    or inv.amount-coalesce(inv.amount_paid,0) is distinct from (p_invoice->>'amount_outstanding')::numeric
+    or item.details->>'pay_by' is null
+    or (item.details->>'pay_by')::date < (now() at time zone 'America/Toronto')::date
+    then return false; end if;
+  select * into customer from customers where id=inv.customer_id for share;
+  if not found or p_recipient is null or lower(trim(coalesce(nullif(customer.ap_email,''),customer.email))) is distinct from lower(trim(p_recipient))
+    then return false; end if;
+  if item.type in ('reminder','discount_offer') then
+    perform pg_advisory_xact_lock(hashtextextended('plan-email:'||item.type||':'||inv.id::text, 0));
+    if exists (select 1 from actions a join emails e on e.thread_id='action:'||a.id
+      where a.type=item.type and a.target_id=inv.id and a.id <> item.id and e.source='outbound_gmail'
+      and ('submission_pending'=any(e.labels) or (item.type='reminder' and e.received_at > now()-interval '7 days')))
+      then return false; end if;
+  end if;
+  update actions set status='sending', draft_text=p_body where id=item.id;
+  insert into emails(message_id,thread_id,source,from_address,to_address,subject,body_text,received_at,visible,held_back,labels)
+  values(p_message_id,'action:'||item.id,'outbound_gmail',p_sender,p_recipient,p_subject,p_body,now(),false,false,
+         array['outbound','submission_pending']);
+  insert into event_log(step,details) values ('plan_email.claimed',jsonb_build_object(
+    'action_id',item.id,'plan_id',plan.id,'message_id',p_message_id));
+  return true;
+end $$;
+revoke execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text) from public;
+
+create or replace function complete_plan_email(p_action_id int, p_message_id text, p_gmail_id text)
+returns boolean language plpgsql security invoker set search_path=public as $$
+begin
+  update actions set status='sent' where id=p_action_id and status='sending'
+    and exists (select 1 from emails where message_id=p_message_id and thread_id='action:'||p_action_id
+                and source='outbound_gmail' and 'submission_pending'=any(labels));
+  if not found then return false; end if;
+  update emails set labels=array['outbound','gmail_accepted','gmail_id:'||p_gmail_id] where message_id=p_message_id;
+  insert into event_log(step,details) values ('plan_email.sent',jsonb_build_object(
+    'action_id',p_action_id,'message_id',p_message_id,'gmail_id',p_gmail_id));
+  return true;
+end $$;
+revoke execute on function complete_plan_email(int,text,text) from public;
 
 -- An agreement is recorded once its terms are confirmed. Installments replace the original date in forecasts.
 create table if not exists bill_payment_schedules (
@@ -512,8 +643,7 @@ begin
       where p.id = p_plan_id and a->>'type' = 'split_supplier_payment'
         and (a->>'target_id')::int = p_bill_id and coalesce((a->>'fee')::numeric,0) = p_fee
         and a->'installments' = p_installments
-        and (d.decision = 'approved' and d.terms = p.terms
-             or not p.requires_client_approval and p_fee = 0)
+        and d.decision = 'approved' and d.terms = p.terms
         and exists (select 1 from actions saved where saved.plan_id = p.id and saved.status = 'approved'
                     and saved.details - 'plan_id' = a)
     ) then raise exception 'the exact schedule requires a matching plan and applicable client approval'; end if;
@@ -613,7 +743,7 @@ begin
     raise exception 'action terms differ from the recorded plan'; end if;
   select * into strict bill from bills where id = item.target_id for update;
   if item.status = 'done' then return bill; end if;
-  if item.status is distinct from 'approved' or plan.requires_client_approval and not exists (
+  if item.status is distinct from 'approved' or not exists (
     select 1 from action_plan_decisions where plan_id = plan.id and decision = 'approved' and terms = plan.terms
   ) then raise exception 'the plan requires approval before execution'; end if;
   old_date := (item.details->>'old_pay_date')::date;
@@ -700,7 +830,7 @@ begin
                            'suppliers','bills','bank_transactions','bank_balance','credit_facilities',
                            'emails','sync_state','processed_emails','payment_signals','forecast_runs',
                            'actions','action_plans','action_plan_decisions','event_log','seed_meta','incidents',
-                           'agent_control','bill_payment_schedules','bill_payment_installments','bill_payment_allocations']
+                           'agent_control','email_forecast_queue','seed_forecast_queue','bill_payment_schedules','bill_payment_installments','bill_payment_allocations']
   loop
     execute format('alter table %I enable row level security', t);
   end loop;
@@ -713,7 +843,12 @@ begin
     grant all on all tables in schema public to service_role;
     grant all on all sequences in schema public to service_role;
     grant execute on function save_cash_risk_case(jsonb) to service_role;
+    grant execute on function claim_email_forecast(text) to service_role;
+    grant execute on function claim_seed_forecast(text) to service_role;
+    grant execute on function finish_forecast_job(text,text,text,boolean) to service_role;
     grant execute on function decide_action_plan(text,text,text,jsonb) to service_role;
+    grant execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text) to service_role;
+    grant execute on function complete_plan_email(int,text,text) to service_role;
     grant execute on function confirm_bill_payment_schedule(int,text,jsonb,numeric,text) to service_role;
     grant execute on function allocate_bill_payment(int,int,numeric) to service_role;
     grant execute on function bill_payment_schedule_as_of(date) to service_role;

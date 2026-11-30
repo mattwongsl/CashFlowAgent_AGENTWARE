@@ -5,14 +5,12 @@
 
 Reads the audit trail (`event_log`): current step, the email being worked on, filter decisions, model
 calls with tokens, validator decisions, signals written, guardrail blocks, kill switch, forecasts.
-Shows the kill switch state, Gemini tokens (email reader) and Adaption credits (agent) so far.
+Shows the kill switch state, email extraction tokens and Adaption credits so far.
 """
 import argparse
 import time
 
 from app import db
-
-PRICE_PER_M = {"in": 0.10, "out": 0.40}     # USD per million tokens (flash-lite class; estimate)
 
 
 def fmt(e: dict) -> str:
@@ -45,13 +43,12 @@ def main() -> None:
                 d = e.get("details") or {}
                 if d.get("provider") == "adaption":
                     credits += float(d.get("credits") or 0)
-                else:
+                elif e.get("step") == "email.extracted":
                     tin += int(d.get("tokens_in") or 0)
                     tout += int(d.get("tokens_out") or 0)
                 print(fmt(e), flush=True)
             kill = db.get_agent_control("kill_switch").get("on")
-            cost = tin / 1e6 * PRICE_PER_M["in"] + tout / 1e6 * PRICE_PER_M["out"]
-            print(f"\r[kill switch {'ON ' if kill else 'off'} | Gemini tokens in {tin:,} out {tout:,} (~${cost:.4f}) | "
+            print(f"\r[kill switch {'ON ' if kill else 'off'} | email tokens in {tin:,} out {tout:,} | "
                   f"Adaption credits {credits:.6f}]", end="", flush=True)
             time.sleep(a.interval)
     except KeyboardInterrupt:

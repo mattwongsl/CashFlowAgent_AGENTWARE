@@ -95,7 +95,7 @@ class CashRiskAnalystTest(unittest.TestCase):
             self.assertTrue(report["recommendation"]["test"]["meets_target"])
         self.assertEqual(promise["trace"][2]["result"]["bill_id"], 304)
         self.assertEqual(dispute["trace"][2]["result"]["invoice"]["id"], 102)
-        self.assertEqual(promise["recommendation"]["status"], "approved")
+        self.assertEqual(promise["recommendation"]["status"], "awaiting_approval")
         self.assertEqual(dispute["recommendation"]["status"], "awaiting_approval")
         self.assertEqual([a["target_id"] for a in promise["recommendation"]["actions"]], [304, 306])
         self.assertEqual(dispute["recommendation"]["actions"][-1]["target_id"], 401)
@@ -213,7 +213,8 @@ class CashRiskAnalystTest(unittest.TestCase):
         self.assertEqual({action["type"] for action in recommendation["actions"]},
                          {"reschedule_bill", "reminder", "invoice_finance"})
         reminder_action = next(action for action in recommendation["actions"] if action["type"] == "reminder")
-        self.assertIn(payment["pay_by"], reminder_action["draft_text"])
+        self.assertEqual(payment["pay_by"], reminder_action["pay_by"])
+        self.assertNotIn("draft_text", reminder_action)
 
     def test_adaption_retries_once_and_returns_the_tool_response(self):
         status_codes = iter((429, 200))

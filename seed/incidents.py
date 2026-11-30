@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import random
+from uuid import uuid4
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Callable
@@ -365,6 +366,12 @@ def inject(plan: list[tuple[str, Row]], *, mode: str = "scripted", seed: int | N
             if not dry_run:
                 _write(conn, inc, w, mode, seed)
             out.append(inc)
+        if not dry_run and any(inc.bills or inc.invoices for inc in out):
+            # One durable work item per injection transaction, with no seed ground truth.
+            trigger = 'bill' if any(inc.bills for inc in out) else 'invoice_change'
+            conn.execute("insert into seed_forecast_queue(event_id,trigger,business_date) "
+                         "values (%s,%s,(now() at time zone 'America/Toronto')::date)",
+                         (f'seed-change:{uuid4()}', trigger))
         if dry_run:
             conn.rollback()
     return out

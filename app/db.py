@@ -567,6 +567,48 @@ def get_action(action_id: int) -> Row | None:
     return rows[0] if rows else None
 
 
+def approved_plan_email_actions(limit: int = 25, after_id: int = 0) -> list[Row]:
+    return (client().table('actions').select('*').eq('status', 'approved')
+            .not_.is_('plan_id', 'null').in_('type', ['reminder', 'discount_offer'])
+            .gt('id', after_id).order('id').limit(limit).execute().data or [])
+
+
+def claim_plan_email(action_id: int, details: Row, invoice: Row, recipient: str, sender: str,
+                     subject: str, body: str, message_id: str) -> bool:
+    return bool(client().rpc('claim_plan_email', {'p_action_id': action_id, 'p_details': details,
+        'p_invoice': invoice, 'p_recipient': recipient, 'p_sender': sender, 'p_subject': subject,
+        'p_body': body, 'p_message_id': message_id}).execute().data)
+
+
+def complete_plan_email(action_id: int, message_id: str, gmail_id: str) -> bool:
+    return bool(client().rpc('complete_plan_email', {'p_action_id': action_id,
+        'p_message_id': message_id, 'p_gmail_id': gmail_id}).execute().data)
+
+
+def claim_email_forecast(token: str) -> Row | None:
+    rows = client().rpc("claim_email_forecast", {"p_token": token}).execute().data or []
+    return rows[0] if rows else None
+
+
+def claim_seed_forecast(token: str) -> Row | None:
+    rows = client().rpc('claim_seed_forecast', {'p_token': token}).execute().data or []
+    return rows[0] if rows else None
+
+
+def queue_manual_forecast(event_id: str, business_date: date) -> None:
+    client().table('seed_forecast_queue').insert({'event_id': event_id, 'trigger': 'manual',
+        'business_date': business_date.isoformat()}).execute()
+
+
+def finish_email_forecast(message_id: str, token: str, success: bool) -> bool:
+    return finish_forecast_job('email', message_id, token, success)
+
+
+def finish_forecast_job(kind: str, job_id: str, token: str, success: bool) -> bool:
+    return bool(client().rpc('finish_forecast_job', {'p_kind': kind, 'p_id': job_id,
+                       'p_token': token, 'p_success': success}).execute().data)
+
+
 def claim_reminder(action: Row) -> bool:
     """Atomically claim the exact draft reviewed by the operator, once only."""
     q = (client().table("actions").update({"status": "sending"})
