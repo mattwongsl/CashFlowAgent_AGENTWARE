@@ -80,9 +80,13 @@ class IncidentTests(unittest.TestCase):
 
     def test_demo3_is_the_hard_case(self):
         from forecast import api
+        from forecast.inputs import build_inputs
         from seed import incidents as I
         I.inject(I.SCENARIOS["demo3"])
-        self.assertTrue(api.run_forecast(self.today, n=3000, seed=42).needs_action)   # even from bills alone
+        inp = build_inputs(self.today, extra_signals=self.oracle())          # bills + the late-payment email understood
+        full = api.run_forecast(inputs=inp, n=3000, seed=42)
+        self.assertTrue(full.needs_action)
+        self.assertGreater(full.p_shortfall_91d, 0.15)                       # clearly worse than the demo case
 
     def test_random_mode_is_reproducible(self):
         from seed import incidents as I

@@ -1,0 +1,63 @@
+# Mission Control
+
+Mission Control is the live view of one full agent run ("mission"): a problem arrives, the email pipeline reads it, the forecast simulates 5,000 futures, the cash-risk agent investigates and tests fixes, and the guardrails decide what can happen on its own. Every step is written to `event_log` with `details.run_id = <mission id>` and streamed to the page as it happens.
+
+## Run it
+
+From the project root, with the dashboard API's `.env` set up (see the README's *Local dashboard* section):
+
+```bash
+# .env (never commit it)
+DASHBOARD_API_TOKEN=<long random string>   # python -c "import secrets; print(secrets.token_urlsafe(32))"
+DEMO_CONTROLS=1                            # enables the Run / Inject / Reset buttons; leave unset outside demos
+CASH_RISK_MAX_TOOL_CALLS=40                # tool-call budget per mission (optional; analyst default is 40)
+
+.venv/bin/uvicorn dashboard_api.main:app --host 127.0.0.1 --port 8000 --env-file .env
+cd frontend && npm install && npm run dev
+```
+
+Open `http://127.0.0.1:5173/mission` and paste the token, or open `http://127.0.0.1:5173/mission#key=<token>` (the fragment never reaches a server; the page stores the key in session storage and removes it from the address bar).
+
+Reseed on the day you demo (`python -m seed.seed --reset`): the business date is the latest bank balance, and signals dated after it are ignored as "future". The page shows a warning when the books are behind today.
+
+## Pages
+
+| Page | What it shows |
+|---|---|
+| **Mission** | Risk dial, bank balance and safe-to-spend, the futures fan chart, the live step-by-step timeline, the agent's state, token and credit usage, the chosen plan and each guardrail verdict. |
+| **Simulation** | 160 of the 5,000 simulated futures in 3D (drag to rotate), before and after the plan, the day-by-day chance of being below zero, and each cash gap with its causes. |
+| **Fix lab** | Every fix the agent simulated, ranked on the same futures (common random numbers), plus the requests its own tools refused. Fills in live during a run. |
+| **Audit** | Replay any run event by event, the guardrail decisions, the Trap Pack summary and all past runs. |
+| **Ledger** | The existing read-only dashboard. |
+
+The dock at the bottom starts runs: **Run the demo** (late payment + press breakdown + tax reassessment, fixable without the bank), **Hard case** (bigger problems: the honest answer is "talk to the bank"), **3 random problems**, and **Daily check** (no injection). The pace slider adds a pause between steps so the video can be followed. **Reset** removes injected problems and agent output (`db.reset.agent_only_reset`). The **kill switch** in the top bar stops a run between steps and cancels in-flight model calls.
+
+Injected problems arrive as ordinary data (emails, bills, orders). The agent is not told they were injected and never reads the `incidents` table or any `gt_*` column.
+
+## From the command line
+
+```bash
+python -m app.mission --scenario demo --pace 0.6     # same run, no browser needed
+python -m app.mission --random 3 --seed 7
+python -m app.mission                                 # daily check
+```
+
+Each mission is also saved to `out/missions/<id>.json` (ignored by git).
+
+## API
+
+All endpoints need `Authorization: Bearer $DASHBOARD_API_TOKEN`. Buttons that change data also need `DEMO_CONTROLS=1`.
+
+| Endpoint | |
+|---|---|
+| `GET /api/mission/state` | business date, balance, running and latest missions, kill switch |
+| `POST /api/mission/run` | `{scenario: "demo" \| "demo3"}` or `{random_n: 1-5, seed}`, plus `pace` (≤3 s) and `risk_limit`. One mission at a time. |
+| `GET /api/mission/runs/{id}` | the mission record (forecast, plan, after, actions, tests, usage) |
+| `GET /api/mission/events?run_id=&after_id=` | the event stream, append-only |
+| `POST /api/mission/kill` | `{on: true, reason}` |
+| `POST /api/mission/reset` | agent-only reset |
+| `GET /api/mission/trap-pack` | latest Trap Pack results |
+
+## Model usage
+
+The agent resends its history every turn, so a long investigation can hit the provider's tokens-per-minute limit. The mission waits and retries (shown on screen as "Waiting"), and before each call it shortens older fix-test results to their numbers (risk, cost, shortfall, test id) and a short list of remaining gaps. The newest results are always sent whole.

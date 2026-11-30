@@ -273,6 +273,10 @@ Run the complete analyst workflow with `python -m app.cash_risk_analyst --as-of 
 See the [analyst handoff guide](docs/analyst-handoff.md) for event triggers, the execution contract,
 approval requirements, and repeatable demo cases.
 
+## Mission Control (live agent view)
+
+`http://127.0.0.1:5173/mission` shows one full agent run as it happens: the problem arriving, the email pipeline reading it, 5,000 simulated futures, every agent turn and tool call, the fixes it tested, the plan, and each guardrail decision. It has buttons to run the demo, inject random problems, reset, and a kill switch. Set `DEMO_CONTROLS=1` in `.env` for the buttons. See [docs/mission-control.md](docs/mission-control.md).
+
 ## Email pipeline and Mailpit
 
 See [EMAIL_EXTRACTION.md](EMAIL_EXTRACTION.md) for setup, processing, local Mailpit usage, and current limitations.

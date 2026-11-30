@@ -64,7 +64,7 @@ def _extract_with_kill_switch(extractor, email, poll=0.25):
         pool.shutdown(wait=False, cancel_futures=True)
 
 
-def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None):
+def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None, only_ids=None):
     """Run at most limit eligible messages; errors are recorded without secrets.
 
     Every step is written to the audit trail; the kill switch is checked before each email and while
@@ -83,8 +83,11 @@ def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None):
         except Exception as exc:
             raise AccountingLookupError from exc
 
+    wanted = set(only_ids) if only_ids is not None else None
     for email in db.get_unprocessed_emails():
         if source is not None and email.get("source") != source:
+            continue
+        if wanted is not None and email["message_id"] not in wanted:     # e.g. just the emails that arrived in a run
             continue
         if counts["claimed"] >= limit:
             break
