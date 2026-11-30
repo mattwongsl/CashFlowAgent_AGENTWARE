@@ -2,7 +2,9 @@
 
 Headroom AI is a cash-flow analyst for small businesses. It classifies incoming emails for payment promises, delays, invoice disputes and other payment updates, then checks the sender and invoice against the ledger. It combines validated signals with the books and runs 5,000 Monte Carlo simulations to forecast daily cash over the next 91 days and flag when the business could fall short.
 
-When risk crosses the owner's limit, DeepSeek investigates the invoices, bills and payment evidence behind the gap. It tests reminders, bill rescheduling, discounts and financing on the same simulated paths, then reports each plan's impact and cost. Headroom can send eligible reminders automatically and track payment follow-up. Paid offers and borrowing require owner approval.
+When risk crosses the owner's limit, DeepSeek investigates the invoices, bills and payment evidence behind the gap. It starts by testing free or reversible fixes, including moving an early supplier payment to its contractual due date. It can also compare discounts and financing on the same simulated paths and report each plan's impact and cost.
+
+Headroom can send eligible payment reminders automatically in the Mailpit demo and track payment follow-ups as replies and bank receipts arrive. The owner reviews and applies supplier schedule changes in the dashboard. Paid offers and borrowing require owner approval.
 
 The demo uses a fictional business (called Northbound Box & Print Ltd.) and a Supabase sandbox. Mailpit captures test email locally.
 
