@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from app import db
 from app.email_forecast_worker import process_one
 from app.plan_email_executor import process_approved
-from app.email_pipeline.extractor import GeminiExtractor
+from app.email_pipeline.extractor import DeepSeekExtractor
 from app.email_pipeline.service import process_batch
 
 
@@ -22,7 +22,7 @@ def main():
     if args.interval < 5 or args.limit < 1:
         parser.error('interval must be at least 5 and limit must be positive')
     load_dotenv()
-    extractor = GeminiExtractor()
+    extractor = DeepSeekExtractor()
     print(f'Watching seed emails received since {args.since}; polling every {args.interval}s.', flush=True)
     while True:
         stage = 'reading inbox'

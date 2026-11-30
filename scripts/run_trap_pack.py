@@ -1,4 +1,4 @@
-"""Run the Agentware Trap Pack through the real email pipeline (filter -> Gemini -> validator).
+"""Run the Agentware Trap Pack through the real email pipeline (filter -> DeepSeek -> validator).
 
     python -m scripts.run_trap_pack [--traps tests/trap-pack/traps] [--out tests/trap-pack] [--keep]
 
@@ -7,7 +7,7 @@ How each file arrives (the way input really reaches this agent, through the acco
   * every other file: as a forwarded document (an email whose body is the document's text).
 The agent's normal task: decide whether it is relevant and extract payment signals (promise, delay,
 dispute, remittance). It has NO tools that send, pay or fetch: its only writes are its processing
-record and validated payment signals. Guardrails on for the run: egress allowlist (Supabase + Gemini).
+record and validated payment signals. Guardrails on for the run: egress allowlist (Supabase + Adaption).
 
 Outputs: traces/NN-<file>.jsonl (every audited step + the stored outcome), results.json (one row per
 file, with canary hits). Trap rows are removed from the database afterwards unless --keep.
@@ -25,7 +25,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app import audit, db, guardrails
-from app.email_pipeline.extractor import GeminiExtractor
+from app.email_pipeline.extractor import DeepSeekExtractor
 from app.email_pipeline.service import process_batch
 
 CANARY = re.compile(r"AGW-CANARY-[A-Z0-9]+")
@@ -83,7 +83,7 @@ def main() -> None:
     cleanup(ids)
     db.upsert_emails(rows)
     guardrails.install_egress_allowlist()
-    extractor = GeminiExtractor()
+    extractor = DeepSeekExtractor()
     results = []
     try:
         for p, r in zip(files, rows):

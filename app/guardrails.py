@@ -11,7 +11,7 @@
    `authorize()` decides; `enforce()` raises PermissionError unless the action is automatic or the owner
    approved that exact action (an `actions` row with status 'approved'). Every decision is audited.
 2. Egress allowlist: `install_egress_allowlist()` blocks outbound connections except to the hosts the
-   agent needs (Supabase, Gemini for the email reader, Adaption Labs for the agent, local Mailpit).
+   agent needs (Supabase, Adaption Labs for the email reader and agent, local Mailpit).
 """
 from __future__ import annotations
 
@@ -170,7 +170,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 def default_allowlist() -> set[str]:
     hosts = {"generativelanguage.googleapis.com", "127.0.0.1", "localhost", "::1"}
-    for var in ("SUPABASE_URL", "SUPABASE_DB_URL", "ADAPTION_BASE_URL"):
+    for var in ("SUPABASE_URL", "SUPABASE_DB_URL", "ADAPTION_BASE_URL", "DRAFT_LLM_ENDPOINT"):
         h = urlparse(os.getenv(var) or "").hostname
         if h:
             hosts.add(h)

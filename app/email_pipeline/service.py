@@ -13,6 +13,7 @@ from app import control, db
 from app.audit import audit, excerpt
 from app.email_filter import build_context, filter_email
 from app.email_pipeline.validation import save_observations
+from app.llm import LLMError
 
 
 class AccountingLookupError(Exception):
@@ -24,18 +25,18 @@ def error_category(stage, exc):
     if isinstance(exc, AccountingLookupError):
         return "accounting_lookup_error"
     if stage == "extraction":
-        if isinstance(exc, ValidationError):
-            return "gemini_invalid_response"
+        if isinstance(exc, ValidationError) or isinstance(exc, LLMError) and exc.kind == 'invalid_response':
+            return "adaption_invalid_response"
         if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
-            return "gemini_timeout"
+            return "adaption_timeout"
         if isinstance(exc, (ConnectionError, httpx.NetworkError)):
-            return "gemini_connection_error"
-        code = getattr(exc, "code", None)
+            return "adaption_connection_error"
+        code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
         if type(code) is int:
-            return {400: "gemini_bad_request", 401: "gemini_auth_error",
-                    403: "gemini_permission_error", 404: "gemini_not_found",
-                    429: "gemini_rate_limited"}.get(code, "gemini_server_error" if 500 <= code <= 599 else "gemini_api_error")
-        return "gemini_error"
+            return {400: "adaption_bad_request", 401: "adaption_auth_error",
+                    403: "adaption_permission_error", 404: "adaption_not_found",
+                    429: "adaption_rate_limited"}.get(code, "adaption_server_error" if 500 <= code <= 599 else "adaption_api_error")
+        return "adaption_error"
     return {"filter": "filter_error", "validation": "validation_error",
             "persistence": "database_save_error"}.get(stage, "processing_error")
 

@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from app.email_sources.mailpit_source import MailpitEmailSource
-from app.email_pipeline.extractor import GeminiExtractor
+from app.email_pipeline.extractor import DeepSeekExtractor
 from app.email_pipeline.service import process_batch
 from app.email_forecast_worker import process_one
 
@@ -22,7 +22,7 @@ def main():
     if args.interval < 5 or args.limit < 1:
         parser.error("interval must be at least 5 seconds and limit must be positive")
     load_dotenv()
-    source, extractor = MailpitEmailSource(), GeminiExtractor()
+    source, extractor = MailpitEmailSource(), DeepSeekExtractor()
     print("Watching Mailpit; press Ctrl-C to stop.", flush=True)
     try:
         while True:

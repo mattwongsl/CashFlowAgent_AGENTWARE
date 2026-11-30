@@ -35,7 +35,7 @@ separate databases.
    |---|---|
    | `ADAPTION_API_KEY` | When an above-threshold forecast needs a model investigation |
    | `CASH_RISK_MODEL` | Optional override for `deepseek-v4-flash` |
-   | `GEMINI_API_KEY` | When the existing email pipeline needs to classify new messages |
+   | `ADAPTION_API_KEY` | Also used by the email pipeline to classify new messages |
    | `DASHBOARD_API_TOKEN` | When opening the local dashboard. Use a separate random token. |
 
    Keep your current `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, and

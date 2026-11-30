@@ -192,7 +192,7 @@ function Control() {
         </div>
         <dl className="kv" style={{marginTop: 16}}>
           <dt>Model turns</dt><dd>{used.turns}</dd><dt>Tool calls</dt><dd>{used.tools}</dd>
-          <dt>Adaption credits</dt><dd>{used.credits.toFixed(5)}</dd><dt>Gemini tokens</dt><dd>{used.gemini.toLocaleString()}</dd>
+          <dt>Adaption credits</dt><dd>{used.credits.toFixed(5)}</dd><dt>Email extraction tokens</dt><dd>{used.gemini.toLocaleString()}</dd>
           <dt>Events logged</dt><dd>{events.length}</dd>
         </dl>
       </div>

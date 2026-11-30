@@ -42,8 +42,8 @@ class ProcessingTests(unittest.TestCase):
                 raise TimeoutError("secret data")
         counts = process_batch(Broken(), date(2026, 1, 1))
         self.assertEqual(counts["errors"], 1)
-        self.assertEqual(db.fail_email.call_args.args[2], "gemini_timeout")
-        self.assertEqual(counts["error_categories"], {"gemini_timeout": 1})
+        self.assertEqual(db.fail_email.call_args.args[2], "adaption_timeout")
+        self.assertEqual(counts["error_categories"], {"adaption_timeout": 1})
         db.finish_email.assert_not_called()
 
     @patch("app.email_pipeline.service.db")
@@ -65,7 +65,7 @@ class ProcessingTests(unittest.TestCase):
         self.assertIsNone(signal["invoice_id"])
 
     @patch("app.email_pipeline.service.db")
-    def test_gemini_http_error_is_sanitized(self, db):
+    def test_adaption_http_error_is_sanitized(self, db):
         db.get_customers.return_value = []
         db.get_all_purchase_order_numbers.return_value = []
         db.get_unprocessed_emails.return_value = [self.email]
@@ -77,8 +77,8 @@ class ProcessingTests(unittest.TestCase):
             def extract(self, email):
                 raise ApiError("private email and secret key")
         counts = process_batch(Broken(), date(2026, 1, 1))
-        self.assertEqual(counts["error_categories"], {"gemini_rate_limited": 1})
-        self.assertEqual(db.fail_email.call_args.args[2], "gemini_rate_limited")
+        self.assertEqual(counts["error_categories"], {"adaption_rate_limited": 1})
+        self.assertEqual(db.fail_email.call_args.args[2], "adaption_rate_limited")
         self.assertNotIn("secret", str(counts))
 
     @patch("app.email_pipeline.service.db")
@@ -98,7 +98,7 @@ class ProcessingTests(unittest.TestCase):
     def test_categories_do_not_expose_error_text(self):
         secret = "sensitive customer content"
         for stage, exc, expected in [
-            ("extraction", TimeoutError(secret), "gemini_timeout"),
+            ("extraction", TimeoutError(secret), "adaption_timeout"),
             ("validation", AccountingLookupError(secret), "accounting_lookup_error"),
             ("validation", ValueError(secret), "validation_error"),
             ("persistence", RuntimeError(secret), "database_save_error"),

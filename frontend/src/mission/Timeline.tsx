@@ -36,7 +36,7 @@ function Card({e}: {e: Ev}) {
           <span className="muted">{a.kind === 'email' ? `${a.from} — “${a.subject}”` : a.kind === 'bill' ? `${a.description} · ${money(a.amount)} due ${shortDate(a.due)}` : `Order ${a.invoice} · ${money(a.amount)} ships ${shortDate(a.ships)}`}</span></div>)}</div>);
     case 'email.claimed': return wrap('', ic(Mail), 'Picked up an email', <>from <span className="mono">{d.sender_domain}</span> · “{d.subject}”</>);
     case 'email.filtered': return wrap(d.decision === 'extract' ? 'cyan' : '', ic(ShieldCheck), d.decision === 'extract' ? 'Free filter: worth reading' : 'Free filter: noise, skipped', `rule: ${d.reason} · no model call needed for this decision`);
-    case 'email.extracted': return wrap('cyan', ic(Cpu, 'var(--cyan)'), `Gemini read it: ${String(d.classification).replace(/_/g, ' ')}`,
+    case 'email.extracted': return wrap('cyan', ic(Cpu, 'var(--cyan)'), `Email classified: ${String(d.classification).replace(/_/g, ' ')}`,
       `${d.tokens_in ?? '?'} tokens in · ${d.tokens_out ?? '?'} out`,
       (d.proposals || []).length ? <div className="code">{(d.proposals || []).map((p: any) => `${p.type} ${p.invoice_number || ''} ${p.promised_date || ''} ${p.amount ? '$' + p.amount : ''}\n“${p.evidence}”`).join('\n')}</div> : null);
     case 'email.finished': return wrap((d.signals || []).length ? 'lime' : '', ic(CheckCircle2, (d.signals || []).length ? 'var(--lime)' : 'var(--muted)'),
