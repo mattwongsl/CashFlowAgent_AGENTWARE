@@ -20,7 +20,7 @@ function AgentActions({date, token}: {date: string; token: string}) {
   return <>
     <section className="panel"><h2>Forecast activity</h2>
       <p className="muted">Forecasts run for queued emails and seed changes. The worker periodically checks for new work.</p>
-      {activity.error && <p role="alert">Forecast activity is unavailable. Check the backend and database schema.</p>}
+      {activity.error && <p role="alert">Forecast activity: {activity.error}</p>}
       {activity.data && <Table rows={activity.data.items} fields={['source','trigger','business_date','status','attempts','created_at','last_error']}/>}
     </section>
     {data ? <AnalystCase data={data} token={token}/> : <State error={error}/>}
