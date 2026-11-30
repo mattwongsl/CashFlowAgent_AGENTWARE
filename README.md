@@ -6,6 +6,8 @@ When risk crosses the owner's limit, DeepSeek investigates the invoices, bills a
 
 Headroom can send eligible payment reminders automatically in the Mailpit demo and track payment follow-ups as replies and bank receipts arrive. The owner reviews and applies supplier schedule changes in the dashboard. Paid offers and borrowing require owner approval.
 
+When tested free and paid options cannot reduce cash-flow risk below the owner’s limit, Headroom provides an honest assessment of the remaining risk and estimates the additional liquidity needed. It also highlights factors such as customer concentration and recurring costs for further investigation. The system recognizes that not every situation has an immediate solution.
+
 The demo uses a fictional business (called Northbound Box & Print Ltd.) and a Supabase sandbox. Mailpit captures test email locally.
 
 **Live DeepSeek run:** Follow the [quick start](#quick-start) and [send a test email](#run-the-demo). The live agent requires an Adaption API key with inference credits and a Supabase sandbox. Allow **about 10 minutes for local setup** once the prerequisites and accounts are ready. Downloads, account provisioning and model runtime vary.
@@ -85,7 +87,7 @@ The launcher starts Mailpit, the dashboard API, the Mailpit-only worker and the 
 
 The agent investigates when the forecast crosses the risk limit. Other runs may continue monitoring or report a remaining gap. For a seeded investigation with live DeepSeek calls, use Mission Control's **Run the demo** or `python -m app.mission --scenario demo` after steps 1–3. That route shows simulated fixes and guardrail decisions and cleans up the injected incidents. The email-triggered route above records actual Mailpit captures.
 
-If the tested free and paid options cannot bring risk within the limit, the analyst reports the remaining risk and estimated additional liquidity needed, and highlights internal cash drivers such as customer concentration and recurring costs for the owner to review. Industry cost data could inform further investigation, but external industry research is not yet connected. This unresolved case was not shown in the demo.
+If the tested free and paid options cannot bring risk within the limit, the analyst reports the remaining risk and estimated additional liquidity needed, and highlights internal cash drivers such as customer concentration and recurring costs for the owner to review. Headroom is realistic in the sense that it is aware that not all situations can be fixed.
 
 ## Offline tests
 
