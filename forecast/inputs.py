@@ -245,6 +245,9 @@ def apply_signals(inputs: ForecastInputs, signals: list[Row]) -> None:
         applied = {"invoice": inv.invoice_number, "type": t, "promised_date": str(promised) if promised else None}
         if t in ("promise", "delay", "extension"):
             if promised:
+                if _d(promised) <= inputs.as_of and inputs.balance_date and _d(promised) <= _d(inputs.balance_date):
+                    inputs.warnings.append(f"{inv.invoice_number}: the promised date passed with a balance still outstanding")
+                    continue
                 offset = (_d(promised) - inputs.as_of).days - inv.due_day
                 inv.pmf = _promise_pmf(cfg, offset, keep, slip_mean)
                 inv.notes.append(f"{t} for {_d(promised)} (p_keep={keep:.2f})")
@@ -263,6 +266,9 @@ def apply_signals(inputs: ForecastInputs, signals: list[Row]) -> None:
             inv.notes.append(f"dispute: remainder +{cfg.dispute_extra_delay} days")
         elif t == "remittance":
             when = _d(promised) if promised else (local_day(s.get("created_at")) or inputs.as_of)
+            if when < inputs.as_of and inputs.balance_date and when < _d(inputs.balance_date):
+                inputs.warnings.append(f"{inv.invoice_number}: the reported payment remains unverified in the bank ledger")
+                continue
             inv.forced_day = max(1, (when - inputs.as_of).days)
             amt = s.get("amount")
             if amt:
@@ -429,12 +435,15 @@ def build_inputs(as_of: date | str, *, horizon_weeks: int | None = None, snapsho
         if cfg.include_future_sales else []
 
     bal = snapshot.get("balance") or {}
+    demo_overdraft = snapshot.get("demo_overdraft") or {}
     inputs = ForecastInputs(
         as_of=as_of, horizon_weeks=weeks, start_balance=float(bal.get("balance") or 0.0),
         balance_date=bal.get("date"), invoices=invoices, bills=bills, sales=sales,
         order_cutoff_day=max(0, max_order_day), purchase_ratio=ratio, purchase_pay_offset=offset,
         misc_daily=cashflows.misc_daily(cfg, as_of, snapshot) if cfg.include_misc_outflows else 0.0,
         models=models, customers=customers, credit_facilities=list(snapshot.get("credit_facilities") or []),
+        credit_line=float(demo_overdraft.get("available_limit") or 0),
+        overdraft_rate=float(demo_overdraft.get("annual_rate") or 0),
         config=cfg, warnings=warnings)
     if bal.get("date") and _d(bal["date"]) < as_of:
         inputs.warnings.append(f"latest bank balance is from {bal['date']} (no bank data after that)")

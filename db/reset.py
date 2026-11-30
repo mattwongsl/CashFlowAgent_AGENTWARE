@@ -47,7 +47,7 @@ def agent_only_reset() -> None:
         inv = conn.execute(
             """update invoices set status = seed_status, paid_date = seed_paid_date,
                       amount_paid = seed_amount_paid
-               where seed_status is not null
+               where seed_status is not null and import_opening_paid is null
                  and (status is distinct from seed_status or paid_date is distinct from seed_paid_date
                       or amount_paid is distinct from seed_amount_paid)""").rowcount
         bills = conn.execute(

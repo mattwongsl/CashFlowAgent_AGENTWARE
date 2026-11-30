@@ -24,6 +24,32 @@ accepts a message it submits a copy to local Mailpit. It does not change the
 database schema or apply migrations. This is a local, single-user prototype, not
 a production mail delivery system.
 
+## Mailpit-only demo
+
+Mailpit can handle both sides of an approved analyst plan locally. Start it on loopback,
+then start the worker in a second terminal.
+
+```bash
+mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025
+.venv/bin/python -m scripts.watch_email_forecasts --inbox mailpit --daily
+```
+
+The worker uses Mailpit as its outbox when `--inbox mailpit` is set. Approve the plan in
+Agent actions and open [Mailpit](http://localhost:8025) or **Outbound emails** to see the
+capture. Local captures are labeled separately from Gmail submissions.
+
+On a demo ledger with `demo_auto_reminders` enabled in `agent_control`, eligible tested reminders
+from a Mailpit investigation go directly to the worker. Control Center shows their receipts under
+**Action outcomes**. The owner still reviews any overdraft or discount offer. The forecast waits
+for new payment evidence before crediting an improvement from customer outreach.
+
+Open **Control Center** at `http://localhost:5173/workflow`. Select an open
+invoice and choose a promise, delay or dispute. The timeline follows that
+message from receipt through classification, forecast and analyst outcome.
+Review and approve that message’s plan directly below its timeline. The action
+outcomes show the recorded Mailpit capture or ledger schedule change. Plans
+that still need lender confirmation show that status separately.
+
 ## Connect Gmail
 
 1. Enable the Gmail API in a Google Cloud project. Configure the OAuth consent
@@ -41,6 +67,8 @@ a production mail delivery system.
    in `token.json` with owner-only permissions. Existing tokens are not
    overwritten; revoke or move an old token before reconnecting. Optional
    `GMAIL_OAUTH_CLIENT_FILE` and `GMAIL_TOKEN_PATH` select other secure paths.
+   For inbound replies, run `.venv/bin/python -m scripts.connect_gmail --inbox`
+   when authorizing and grant the additional Gmail read permission.
 
 The environment must be able to reach Google OAuth, identity, and Gmail API
 endpoints. A restricted network needs `accounts.google.com`,

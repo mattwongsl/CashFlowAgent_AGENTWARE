@@ -12,19 +12,20 @@ SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/userinfo.email",
 ]
+INBOX_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
 def token_path():
     return Path(os.environ.get("GMAIL_TOKEN_PATH", "token.json"))
 
 
-def credentials():
+def credentials(required_scopes=SCOPES):
     path = token_path()
     if not path.is_file():
         raise RuntimeError("Gmail is not connected; run the Gmail authorization command")
-    creds = Credentials.from_authorized_user_file(str(path), SCOPES)
-    if not creds.has_scopes(SCOPES):
-        raise RuntimeError("Gmail authorization is missing required scopes; reconnect")
+    creds = Credentials.from_authorized_user_file(str(path))
+    if not creds.has_scopes(required_scopes):
+        raise RuntimeError("Gmail authorization is missing required scopes; reconnect with --inbox for inbox access")
     if not creds.valid:
         if not creds.refresh_token:
             raise RuntimeError("Gmail authorization expired; reconnect")

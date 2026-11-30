@@ -1,6 +1,6 @@
 import type {AnalystAction, AnalystCaseResult, Row} from './types/api';
 import {useState} from 'react';
-import {post} from './services/api';
+import {get, post} from './services/api';
 
 const currency = new Intl.NumberFormat('en-CA', {style: 'currency', currency: 'CAD'});
 const money = (amount: unknown) => typeof amount === 'number' ? currency.format(amount) : '—';
@@ -10,7 +10,7 @@ const label = (value: string) => value.replace(/_/g, ' ');
 const object = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 
 const statuses: Record<string, string> = {
-  monitor: 'Monitoring', act: 'Investigation', approved: 'Ready for executor',
+  monitor: 'Monitoring', act: 'Investigation', approved: 'Approved',
   awaiting_approval: 'Awaiting client approval', rejected: 'Rejected by client', done: 'Completed', unresolved: 'Unresolved',
   incomplete: 'Investigation incomplete', provider_error: 'Model unavailable',
 };
@@ -33,6 +33,51 @@ function ActionTerms({action}: {action: AnalystAction}) {
     default:
       return <>Review the recorded terms</>;
   }
+}
+
+type BillPreview = {pay_before: number; pay_after: number; as_of: string; review_digest: string;
+  requires_confirmation: boolean; draft?: string};
+
+function BillChange({actionId, token, onChange}: {actionId: number; token: string; onChange?: () => Promise<void>}) {
+  const [preview, setPreview] = useState<BillPreview | null>(null);
+  const [confirmation, setConfirmation] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function review() {
+    setBusy(true);
+    setError('');
+    try { setPreview(await get<BillPreview>(`bill-actions/${actionId}/preview`, token, {})); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function apply() {
+    if (!preview) return;
+    setBusy(true);
+    setError('');
+    try {
+      await post(`bill-actions/${actionId}/apply`, token, {review_digest: preview.review_digest, confirmation});
+      if (onChange) await onChange();
+      else window.location.reload();
+    } catch (err) {
+      setError((err as Error).message);
+      setPreview(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div>
+    {!preview && <button disabled={busy} onClick={review}>Preview schedule change</button>}
+    {preview && <>
+      <p>91-day risk on {preview.as_of} with this change alone {risk(preview.pay_before)} → {risk(preview.pay_after)}</p>
+      {preview.draft && <details><summary>Supplier request draft</summary><p className="analyst-draft">{preview.draft}</p></details>}
+      {preview.requires_confirmation && <label>Reference for the supplier’s agreement to these dates, amounts and fee
+        <input type="text" maxLength={500} value={confirmation} onChange={e => setConfirmation(e.target.value)} />
+      </label>}
+      <button disabled={busy || (preview.requires_confirmation && !confirmation.trim())} onClick={apply}>Apply schedule</button>
+      <button disabled={busy} onClick={() => setPreview(null)}>Close preview</button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 function Simulation({tool, result}: {tool: string; result: Row}) {
@@ -69,27 +114,31 @@ function Simulation({tool, result}: {tool: string; result: Row}) {
   </>;
 }
 
-export function AnalystCase({data, token}: {data: AnalystCaseResult; token?: string}) {
+export function AnalystCase({data, token, allowDecision = true, onChange, heading = 'Cash-risk investigation'}:
+  {data: AnalystCaseResult; token?: string; allowDecision?: boolean; onChange?: () => Promise<void>; heading?: string}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const {report, plan_state: current} = data;
   if (!report) return <section className="panel analyst-case">
-    <h2>Cash-risk investigation</h2><p className="muted">No analyst run has been saved for {data.as_of}.</p>
+    <h2>Cash-risk investigation</h2>
+    <p className="muted">There’s no saved investigation for {data.as_of}.</p>
+    <a href="/email-demo">Start an email investigation</a>
   </section>;
 
   const plan = report.recommendation;
+  const overdraftOnly = current?.terms?.length === 1 && current.terms[0].type === 'overdraft';
   const status = current?.decision === 'rejected' ? 'rejected'
     : current?.actions.length && current.actions.every(action => action.status === 'done') ? 'done'
     : current?.decision === 'approved' ? 'approved' : plan?.status ?? report.investigation_status ?? report.status;
   const simulations = report.trace.flatMap(({tool, result}) => {
-    if (tool === 'test_plans' && Array.isArray(result.plans)) {
+    if ((tool === 'test_plans' || tool === 'test_free_shortlist') && Array.isArray(result.plans)) {
       return result.plans.map(object).filter(plan => !plan.error).map(plan => ({tool: 'test_fixes', result: plan}));
     }
     return tool.startsWith('test_') && !result.error ? [{tool, result}] : [];
   });
   return <section className="panel analyst-case" aria-labelledby="analyst-title">
     <div className="section-head">
-      <div><h2 id="analyst-title">Cash-risk investigation</h2><p className="muted">Business date {report.baseline.as_of}</p></div>
+      <div><h2 id="analyst-title">{heading}</h2><p className="muted">Business date {report.baseline.as_of}</p></div>
       <span className="badge">{statuses[status] ?? label(status)}</span>
     </div>
     <dl className="analyst-metrics">
@@ -107,23 +156,18 @@ export function AnalystCase({data, token}: {data: AnalystCaseResult; token?: str
     </ul>}
     {plan && <div className="analyst-section">
       <h3>{plan.status === 'unresolved' ? 'Owner follow-up' : 'Recommended plan'}</h3>
-      <p>{plan.rationale}</p>
+      {onChange ? <details><summary>Why this plan</summary><p>{plan.rationale}</p></details> : <p>{plan.rationale}</p>}
       {plan.follow_up && <p>{plan.follow_up}</p>}
-      {plan.actions.length > 0 && plan.plan_id && <p className="muted analyst-draft">Plan ID {plan.plan_id}</p>}
+      {plan.requires_supplier_agreement && <p>Conditional on supplier agreement.
+        Risk if the supplier agrees {risk(object(object(plan.test?.supplier_outcomes).agrees).p_shortfall_91d_after)}.
+      </p>}
+      {!onChange && plan.actions.length > 0 && plan.plan_id && <p className="muted analyst-draft">Plan ID {plan.plan_id}</p>}
       {typeof plan.test?.risk_basis === 'string' && <p className="muted">{plan.test.risk_basis}</p>}
       {current?.decided_at && <p className="muted">Client decision recorded {new Date(current.decided_at).toLocaleString()}.</p>}
-      {token && plan.plan_id && current && !current.decision && current.terms && <div>
-        <p>Review the full plan terms before deciding.</p>
-        <details><summary>Full plan terms</summary><pre>{JSON.stringify(current.terms, null, 2)}</pre></details>
-        {(['approved', 'rejected'] as const).map(decision => <button key={decision} disabled={busy} onClick={async () => {
-          setBusy(true); setError('');
-          try { await post(`action-plans/${encodeURIComponent(plan.plan_id!)}/decision`, token, {decision, terms: current.terms}); window.location.reload(); }
-          catch (e) { setError((e as Error).message); setBusy(false); }
-        }}>{decision === 'approved' ? 'Approve bundle' : 'Reject bundle'}</button>)}
-        {error && <p role="alert">{error}</p>}
-      </div>}
       {plan.actions.length > 0 && <ul className="analyst-actions">
-        {plan.actions.map((action, index) => <li key={`${action.type}-${action.target_id}-${index}`}>
+        {plan.actions.map((action, index) => {
+          const saved = current?.actions.find(item => item.type === action.type && item.target_id === action.target_id);
+          return <li key={`${action.type}-${action.target_id}-${index}`}>
           <div><strong>{label(action.type)}</strong><p className="muted">{label(action.target_type)} {action.target_id ?? ''}</p></div>
           <div>
             <div><ActionTerms action={action}/></div>
@@ -133,16 +177,32 @@ export function AnalystCase({data, token}: {data: AnalystCaseResult; token?: str
               <p><strong>{text(action.email_subject)}</strong></p>
               <p className="analyst-draft">{action.draft_text}</p>
             </details>}
+            {token && saved?.status === 'approved' && ['reschedule_bill', 'split_supplier_payment'].includes(action.type) &&
+              <BillChange actionId={saved.id} token={token} onChange={onChange}/>}
           </div>
-          {current?.actions.find(item => item.type === action.type && item.target_id === action.target_id) && <span>
-            {label(current.actions.find(item => item.type === action.type && item.target_id === action.target_id)!.status)}
-          </span>}
-        </li>)}
+          {saved && <span>{saved.status === 'done' ? 'Done' : statuses[saved.status] ?? label(saved.status)}</span>}
+        </li>})}
       </ul>}
+      {allowDecision && token && plan.plan_id && current && !current.decision && current.terms && <div className="plan-decision">
+        <p>{overdraftOnly ? 'Review the overdraft limit and terms.' : 'Review the actions above, then decide on the bundle.'}</p>
+        {current.demo_auto_accept_overdraft && <p className="notice">Approval activates simulated overdraft credit and refreshes the demo forecast.</p>}
+        <details><summary>Full plan terms</summary><pre>{JSON.stringify(current.terms, null, 2)}</pre></details>
+        {(['approved', 'rejected'] as const).map(decision => <button key={decision} disabled={busy} onClick={async () => {
+          setBusy(true); setError('');
+          try {
+            await post(`action-plans/${encodeURIComponent(plan.plan_id!)}/decision`, token, {decision, terms: current.terms});
+            if (onChange) await onChange();
+            else window.location.reload();
+          } catch (e) { setError((e as Error).message); }
+          finally { setBusy(false); }
+        }}>{decision === 'approved' ? (overdraftOnly ? 'Approve overdraft' : 'Approve bundle')
+          : (overdraftOnly ? 'Decline overdraft' : 'Reject bundle')}</button>)}
+        {error && <p role="alert">{error}</p>}
+      </div>}
     </div>}
     {report.summary && <p>{report.summary}</p>}
     {!plan && !report.summary && <p className="muted">{report.status === 'monitor' ? 'Risk is below the action threshold, so no solution bundle was created.' : 'This run has not produced a solution bundle.'}</p>}
-    {!!plan?.actions.length && current?.decision === 'approved' && <p className="muted">The watcher can send approved invoice reminders and discount offers through Gmail when their checks pass. Other action types are not automatically executed by this email worker. See Outbound emails for results.</p>}
+    {!!plan?.actions.length && current?.decision === 'approved' && <p className="muted">The watcher submits approved invoice reminders and discount offers to the configured outbox. Check Outbound emails for Gmail submissions or local Mailpit captures. Review supplier schedules here and track receipts under Payment follow-up.</p>}
     {plan?.longer_term_drivers && <details className="analyst-section">
       <summary>Longer-term cash drivers</summary>
       <ul>

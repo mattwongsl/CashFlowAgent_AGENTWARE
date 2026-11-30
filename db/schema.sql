@@ -133,6 +133,11 @@ create table if not exists bank_transactions (
 create index if not exists bank_transactions_date_idx on bank_transactions (date);
 create index if not exists bank_transactions_invoice_idx on bank_transactions (invoice_id);
 create index if not exists bank_transactions_bill_idx on bank_transactions (bill_id);
+alter table bank_transactions add column if not exists external_source text;
+alter table bank_transactions add column if not exists external_id text;
+create unique index if not exists bank_txn_external_idx on bank_transactions(external_source,external_id);
+alter table invoices add column if not exists import_opening_paid numeric(12,2);
+alter table invoices add column if not exists import_opening_paid_on date;
 
 create table if not exists bank_balance (
   date date primary key,
@@ -280,33 +285,54 @@ create table if not exists seed_forecast_queue (
   lease_until timestamptz, attempts integer not null default 0, completed_at timestamptz,
   created_at timestamptz not null default now(), available_at timestamptz not null default now(), last_error text
 );
+alter table seed_forecast_queue drop constraint if exists seed_forecast_queue_trigger_check;
+alter table seed_forecast_queue add constraint seed_forecast_queue_trigger_check
+  check (trigger in ('bill','invoice_change','manual','bank_txn','daily'));
 
-create or replace function claim_email_forecast(p_token text)
+create or replace function claim_email_forecast(p_token text, p_mailpit_workflow boolean)
 returns setof email_forecast_queue language plpgsql security invoker as $$
+declare mailpit_reserved boolean := not p_mailpit_workflow and exists(
+  select 1 from agent_control where key='demo_auto_reminders' and value->>'on'='true');
 begin
   update email_forecast_queue set status='failed', claim_token=null, lease_until=null, last_error='attempts_exhausted'
-    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()));
+    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()))
+      and (not mailpit_reserved or message_id not like 'mailpit:%');
   return query update email_forecast_queue q set status='processing', claim_token=p_token,
     lease_until=now()+interval '30 minutes', attempts=q.attempts+1
   where q.message_id=(select x.message_id from email_forecast_queue x
     where x.attempts < 3 and ((x.status='pending' and x.available_at <= now()) or (x.status='processing' and x.lease_until < now()))
+    and (not mailpit_reserved or x.message_id not like 'mailpit:%')
     order by x.business_date, x.message_id for update skip locked limit 1)
   returning q.*;
 end $$;
+revoke execute on function claim_email_forecast(text,boolean) from public;
+
+create or replace function claim_email_forecast(p_token text)
+returns setof email_forecast_queue language sql security invoker set search_path=public as $$
+  select * from claim_email_forecast(p_token,false)
+$$;
 revoke execute on function claim_email_forecast(text) from public;
 
-create or replace function claim_seed_forecast(p_token text)
+create or replace function claim_seed_forecast(p_token text, p_demo_overdraft boolean)
 returns setof seed_forecast_queue language plpgsql security invoker as $$
 begin
   update seed_forecast_queue set status='failed', claim_token=null, lease_until=null, last_error='attempts_exhausted'
-    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()));
+    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()))
+      and (p_demo_overdraft or event_id not like 'demo-overdraft:%');
   return query update seed_forecast_queue q set status='processing', claim_token=p_token,
     lease_until=now()+interval '30 minutes', attempts=q.attempts+1
   where q.event_id=(select x.event_id from seed_forecast_queue x
     where x.attempts < 3 and ((x.status='pending' and x.available_at <= now()) or (x.status='processing' and x.lease_until < now()))
+      and (p_demo_overdraft or x.event_id not like 'demo-overdraft:%')
     order by x.created_at, x.event_id for update skip locked limit 1)
   returning q.*;
 end $$;
+revoke execute on function claim_seed_forecast(text,boolean) from public;
+
+create or replace function claim_seed_forecast(p_token text)
+returns setof seed_forecast_queue language sql security invoker set search_path=public as $$
+  select * from claim_seed_forecast(p_token,false)
+$$;
 revoke execute on function claim_seed_forecast(text) from public;
 
 create or replace function finish_forecast_job(p_kind text, p_id text, p_token text, p_success boolean)
@@ -354,7 +380,8 @@ begin
     insert into email_forecast_queue(message_id,business_date)
     select e.message_id, (now() at time zone 'America/Toronto')::date from emails e
     left join seed_meta sm on sm.key='seed'
-    where e.message_id=p_message_id and (e.source <> 'seed' or e.held_back
+    where e.message_id=p_message_id and not (e.source='gmail' and p_status='irrelevant')
+      and (e.source <> 'seed' or e.held_back
       or sm.updated_at is null or e.created_at > sm.updated_at)
     on conflict (message_id) do nothing;
   end if;
@@ -438,7 +465,76 @@ update actions a set plan_id = p.id,
 from action_plans p
 where a.plan_id is null and a.details->>'plan_id' = p.id and a.forecast_run_id = p.forecast_run_id;
 
--- A forecast, its investigation trace and its action bundle publish together.
+-- Stage only tested, free outreach for Mailpit demo cases. Financing and other terms keep their owner decision.
+create or replace function stage_demo_reminders(p_report jsonb, p_run_id int)
+returns jsonb language plpgsql security invoker set search_path=public as $$
+declare automatic_plan text := (p_report->>'case_key') || ':mailpit-reminders';
+  case_event text := p_report->>'event_id';
+  proposed jsonb := coalesce(p_report#>'{recommendation,actions}','[]');
+  reminders jsonb; tested jsonb; remaining jsonb; term jsonb;
+begin
+  if p_report->>'status' is distinct from 'act' or p_report ? 'investigation_status'
+     or not exists(select 1 from agent_control where key='demo_auto_reminders' and value->>'on'='true')
+     or exists(select 1 from agent_control where key='kill_switch' and value->>'on'='true')
+     or not exists(select 1 from emails where message_id=case_event and source='mailpit' and visible) then
+    return p_report;
+  end if;
+
+  select jsonb_agg(t) into reminders from jsonb_array_elements(proposed) t
+    where t->>'type'='reminder' and t->>'target_type'='invoice' and (t->>'cost')::numeric=0;
+  if reminders is null then
+    with results as (
+      select step->'result' as result from jsonb_array_elements(coalesce(p_report->'trace','[]')) step
+        where step->>'tool' in ('test_fixes','test_plans','test_free_shortlist')
+    ), comparisons as (
+      select test from results cross join lateral jsonb_array_elements(
+        coalesce(result->'plans',jsonb_build_array(result))) test
+    )
+    select test into tested from comparisons
+      where (test->>'comparison_cost')::numeric=0 and jsonb_array_length(test->'actions')>0
+        and (test#>>'{customer_outcomes,pays_by_deadline,p_shortfall_91d_after}')::numeric
+            < (test->>'p_shortfall_91d_after')::numeric
+        and not exists(select 1 from jsonb_array_elements(test->'actions') t where
+          t->>'type' is distinct from 'reminder' or t->>'target_type' is distinct from 'invoice'
+          or (t->>'cost')::numeric is distinct from 0)
+      order by (test#>>'{customer_outcomes,pays_by_deadline,p_shortfall_91d_after}')::numeric,
+               jsonb_array_length(test->'actions'), (test->>'test_id')::int limit 1;
+    reminders := tested->'actions';
+  end if;
+
+  if reminders is null then return p_report; end if;
+  perform pg_advisory_xact_lock(hashtextextended('demo-auto-reminders',0));
+  select jsonb_agg(t) into reminders from jsonb_array_elements(reminders) t
+    join invoices inv on inv.id=(t->>'target_id')::int
+    join customers c on c.id=inv.customer_id
+    where inv.status in ('sent','overdue','partially_paid') and inv.amount>coalesce(inv.amount_paid,0)
+      and coalesce(nullif(trim(c.ap_email),''),trim(c.email))<>''
+      and (t->>'pay_by')::date >= (now() at time zone 'America/Toronto')::date
+      and (select type from payment_signals where invoice_id=inv.id and validation_status='validated'
+           order by created_at desc,id desc limit 1) is distinct from 'dispute'
+      and not exists(select 1 from actions a where a.type='reminder' and a.target_id=inv.id
+        and a.status in ('approved','sending','captured_mailpit','sent') and a.created_at>now()-interval '7 days');
+  if reminders is null then return p_report; end if;
+
+  insert into action_plans(id,forecast_run_id,terms,requires_client_approval)
+    values (automatic_plan,p_run_id,reminders,false) on conflict(id) do nothing;
+  if not found then return p_report; end if;
+  for term in select value from jsonb_array_elements(reminders) loop
+    insert into actions(forecast_run_id,type,target_type,target_id,cost,status,details,plan_id)
+      values (p_run_id,'reminder','invoice',(term->>'target_id')::int,0,'approved',
+              term || jsonb_build_object('plan_id',automatic_plan),automatic_plan);
+  end loop;
+  if proposed<>'[]' then
+    select coalesce(jsonb_agg(t),'[]') into remaining from jsonb_array_elements(proposed) t
+      where not(reminders @> jsonb_build_array(t));
+    p_report := jsonb_set(p_report,'{recommendation,actions}',remaining);
+    if remaining='[]' then p_report := jsonb_set(p_report,'{recommendation,status}','"automatic"'); end if;
+  end if;
+  return p_report || jsonb_build_object('automatic_plan_id',automatic_plan);
+end $$;
+revoke execute on function stage_demo_reminders(jsonb,int) from public;
+
+-- A forecast, its investigation trace and its action bundles publish together.
 create or replace function save_cash_risk_case(p_report jsonb)
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare
@@ -458,7 +554,7 @@ begin
   select id, details into analysis_event_id, saved from event_log
     where step = 'cash_risk_analyst' and details->>'case_key' = case_key;
   if found then
-    if saved->>'status' = 'monitor' or saved ? 'recommendation' then return saved; end if;
+    if saved->>'status' = 'monitor' or saved ? 'recommendation' or saved ? 'automatic_plan_id' then return saved; end if;
     run_id := (saved->>'forecast_run_id')::int;
     insert into event_log(step,details) values ('cash_risk_analyst_attempt', saved - 'forecast');
   else
@@ -468,6 +564,8 @@ begin
             forecast_row->'weekly_summary',forecast_row->'details') returning id into run_id;
   end if;
 
+  p_report := stage_demo_reminders(p_report,run_id);
+  proposals := coalesce(p_report#>'{recommendation,actions}', '[]');
   if proposals <> '[]' then
     needs_approval := true;
     insert into action_plans(id, forecast_run_id, terms, requires_client_approval)
@@ -518,20 +616,75 @@ begin
 end $$;
 revoke execute on function decide_action_plan(text,text,text,jsonb) from public;
 
--- Claim and record an outbound intent in one transaction. A claimed action is
--- never automatically reclaimed: SMTP/API timeouts can mean Gmail accepted it.
-create or replace function claim_plan_email(p_action_id int, p_details jsonb, p_invoice jsonb,
-  p_recipient text, p_sender text, p_subject text, p_body text, p_message_id text)
-returns boolean language plpgsql security invoker set search_path=public as $$
-declare item actions%rowtype; plan action_plans%rowtype; inv invoices%rowtype; customer customers%rowtype;
+-- Demo approval, simulated availability and the reforecast publish in one transaction.
+create or replace function approve_demo_overdraft_plan(p_plan_id text, p_client_actor text, p_terms jsonb)
+returns action_plan_decisions language plpgsql security invoker set search_path=public as $$
+declare plan action_plans%rowtype; saved action_plan_decisions%rowtype;
+  item actions%rowtype; facility credit_facilities%rowtype;
+  already_decided boolean; active jsonb; expected numeric; available numeric; additional numeric;
+  business_day date := (now() at time zone 'America/Toronto')::date;
+  job_id text := 'demo-overdraft:' || p_plan_id;
 begin
+  select * into strict plan from action_plans where id=p_plan_id for update;
+  select exists(select 1 from action_plan_decisions where plan_id=p_plan_id) into already_decided;
+  select * into saved from decide_action_plan(p_plan_id,'approved',p_client_actor,p_terms);
+  if already_decided then return saved; end if;
+
+  select * into item from actions where plan_id=p_plan_id and type='overdraft' and status='approved' for update;
+  if not found then return saved; end if;
+  if item.target_type is distinct from 'credit_facility' or not exists (
+    select 1 from jsonb_array_elements(saved.terms) as t(term) where term=item.details-'plan_id'
+  ) or (select count(*) from actions where plan_id=p_plan_id and type='overdraft')<>1 then
+    raise exception 'Overdraft action does not match the approved plan';
+  end if;
+  if exists(select 1 from agent_control where key='kill_switch' and value->>'on'='true') then
+    raise exception 'The kill switch is on';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('demo-overdraft-availability',0));
+  select * into strict facility from credit_facilities where id=item.target_id and type='overdraft' for share;
+  select details into active from event_log where step='demo.overdraft_activated' order by id desc limit 1;
+  select coalesce((details->>'credit_line')::numeric,0) into strict expected from forecast_runs where id=plan.forecast_run_id;
+  available := coalesce((active->>'available_limit')::numeric,0);
+  additional := (item.details->>'limit')::numeric;
+  if active is not null and (active->>'facility_id')::int is distinct from facility.id then
+    raise exception 'The demo facility changed';
+  end if;
+  if expected<>available or additional is null or additional<=0 or additional<>round(additional,2)
+     or facility.limit_amount is null or available+additional>facility.limit_amount
+     or facility.annual_rate is distinct from (item.details->>'annual_rate')::numeric then
+    raise exception 'The approved terms no longer match the available demo overdraft';
+  end if;
+  insert into event_log(step,details) values ('demo.overdraft_activated',jsonb_build_object(
+    'action_id',item.id,'plan_id',plan.id,'facility_id',facility.id,'business_date',business_day,
+    'additional_limit',additional,'available_limit',available+additional,'annual_rate',facility.annual_rate));
+  update actions set status='done' where id=item.id;
+  insert into seed_forecast_queue(event_id,trigger,business_date) values (job_id,'manual',business_day);
+  return saved;
+end $$;
+revoke execute on function approve_demo_overdraft_plan(text,text,jsonb) from public;
+
+-- Claim and record an outbound intent in one transaction. A claimed action is
+-- never automatically reclaimed: a timeout can mean the provider accepted it.
+drop function if exists claim_plan_email(int,jsonb,jsonb,text,text,text,text,text);
+create or replace function claim_plan_email(p_action_id int, p_details jsonb, p_invoice jsonb,
+  p_recipient text, p_sender text, p_subject text, p_body text, p_message_id text, p_transport text default 'gmail')
+returns boolean language plpgsql security invoker set search_path=public as $$
+declare item actions%rowtype; plan action_plans%rowtype; inv invoices%rowtype;
+  customer customers%rowtype; outbound_source text;
+begin
+  if p_transport is null or p_transport not in ('gmail','mailpit') then return false; end if;
+  outbound_source := 'outbound_'||p_transport;
   select * into item from actions where id=p_action_id for update;
   if not found or item.plan_id is null or item.status is distinct from 'approved'
     or item.type not in ('reminder','discount_offer') or item.target_type <> 'invoice'
     or item.details is distinct from p_details then return false; end if;
   select * into strict plan from action_plans where id=item.plan_id for share;
-  if not exists (select 1 from action_plan_decisions d where d.plan_id=plan.id
-      and d.decision='approved' and d.terms=plan.terms)
+  if (plan.requires_client_approval and not exists (select 1 from action_plan_decisions d where d.plan_id=plan.id
+      and d.decision='approved' and d.terms=plan.terms))
+    or (not plan.requires_client_approval and (p_transport<>'mailpit' or item.type<>'reminder' or item.cost is distinct from 0
+        or right(plan.id,length(':mailpit-reminders'))<>':mailpit-reminders'
+        or not exists(select 1 from agent_control where key='demo_auto_reminders' and value->>'on'='true')))
     or not exists (select 1 from jsonb_array_elements(plan.terms) t where t = item.details - 'plan_id')
     then return false; end if;
   select * into inv from invoices where id=item.target_id for share;
@@ -546,32 +699,40 @@ begin
   select * into customer from customers where id=inv.customer_id for share;
   if not found or p_recipient is null or lower(trim(coalesce(nullif(customer.ap_email,''),customer.email))) is distinct from lower(trim(p_recipient))
     then return false; end if;
+  if not plan.requires_client_approval and
+    (select type from payment_signals where invoice_id=inv.id and validation_status='validated'
+     order by created_at desc,id desc limit 1)='dispute' then return false; end if;
   if item.type in ('reminder','discount_offer') then
     perform pg_advisory_xact_lock(hashtextextended('plan-email:'||item.type||':'||inv.id::text, 0));
     if exists (select 1 from actions a join emails e on e.thread_id='action:'||a.id
-      where a.type=item.type and a.target_id=inv.id and a.id <> item.id and e.source='outbound_gmail'
+      where a.type=item.type and a.target_id=inv.id and a.id <> item.id and e.source=outbound_source
       and ('submission_pending'=any(e.labels) or (item.type='reminder' and e.received_at > now()-interval '7 days')))
       then return false; end if;
   end if;
   update actions set status='sending', draft_text=p_body where id=item.id;
   insert into emails(message_id,thread_id,source,from_address,to_address,subject,body_text,received_at,visible,held_back,labels)
-  values(p_message_id,'action:'||item.id,'outbound_gmail',p_sender,p_recipient,p_subject,p_body,now(),false,false,
+  values(p_message_id,'action:'||item.id,outbound_source,p_sender,p_recipient,p_subject,p_body,now(),false,false,
          array['outbound','submission_pending']);
   insert into event_log(step,details) values ('plan_email.claimed',jsonb_build_object(
-    'action_id',item.id,'plan_id',plan.id,'message_id',p_message_id));
+    'action_id',item.id,'plan_id',plan.id,'message_id',p_message_id,'transport',p_transport));
   return true;
 end $$;
-revoke execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text) from public;
+revoke execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text,text) from public;
 
 create or replace function complete_plan_email(p_action_id int, p_message_id text, p_gmail_id text)
 returns boolean language plpgsql security invoker set search_path=public as $$
 begin
-  update actions set status='sent' where id=p_action_id and status='sending'
+  if p_gmail_id = '' then return false; end if;
+  update actions set status=case when p_gmail_id is null then 'captured_mailpit' else 'sent' end
+    where id=p_action_id and status='sending'
     and exists (select 1 from emails where message_id=p_message_id and thread_id='action:'||p_action_id
-                and source='outbound_gmail' and 'submission_pending'=any(labels));
+                and source=case when p_gmail_id is null then 'outbound_mailpit' else 'outbound_gmail' end
+                and 'submission_pending'=any(labels));
   if not found then return false; end if;
-  update emails set labels=array['outbound','gmail_accepted','gmail_id:'||p_gmail_id] where message_id=p_message_id;
-  insert into event_log(step,details) values ('plan_email.sent',jsonb_build_object(
+  update emails set labels=case when p_gmail_id is null then array['outbound','captured_mailpit']
+                            else array['outbound','gmail_accepted','gmail_id:'||p_gmail_id] end where message_id=p_message_id;
+  insert into event_log(step,details) values (
+    case when p_gmail_id is null then 'plan_email.captured_mailpit' else 'plan_email.sent' end,jsonb_build_object(
     'action_id',p_action_id,'message_id',p_message_id,'gmail_id',p_gmail_id));
   return true;
 end $$;
@@ -762,6 +923,230 @@ begin
 end $$;
 revoke execute on function apply_bill_due_date_move(int) from public;
 
+-- Apply the exact saved terms of an approved action. A supplier's confirmation
+-- is required for a split or a move beyond the contractual due date.
+create or replace function apply_approved_bill_action(p_action_id int, p_confirmation text default null)
+returns jsonb language plpgsql security invoker set search_path=public as $$
+declare
+  linked_plan_id text; plan action_plans%rowtype; item actions%rowtype; bill bills%rowtype;
+  old_date date; new_date date;
+  business_day date := (now() at time zone 'America/Toronto')::date;
+begin
+  if exists (select 1 from agent_control where key='kill_switch' and value->>'on'='true') then
+    raise exception 'the kill switch is on'; end if;
+  select plan_id into strict linked_plan_id from actions where id=p_action_id;
+  select * into strict plan from action_plans where id=linked_plan_id for share;
+  select * into strict item from actions where id=p_action_id for update;
+  if item.target_type is distinct from 'bill' or item.type not in ('reschedule_bill','split_supplier_payment')
+     or item.plan_id is distinct from linked_plan_id
+     or not exists (select 1 from jsonb_array_elements(plan.terms) t where t=item.details-'plan_id')
+     or not exists (select 1 from action_plan_decisions d where d.plan_id=plan.id and
+                    d.decision='approved' and d.terms=plan.terms) then
+    raise exception 'the exact payment change requires approval'; end if;
+  if item.status='done' then return jsonb_build_object('action_id',item.id,'status','done','forecast_queued',false); end if;
+  if item.status is distinct from 'approved' then raise exception 'action is no longer eligible'; end if;
+  if item.type='reschedule_bill' and not (item.details ? 'verification_needed') then
+    perform apply_bill_due_date_move(item.id);
+  else
+    if nullif(btrim(p_confirmation),'') is null or length(p_confirmation)>500 then
+      raise exception 'record a supplier confirmation reference'; end if;
+    if item.type='split_supplier_payment' then
+      if exists (select 1 from jsonb_to_recordset(item.details->'installments') x(pay_on date)
+                 where x.pay_on < business_day) then raise exception 'an installment date has passed'; end if;
+      perform confirm_bill_payment_schedule(item.target_id,btrim(p_confirmation),item.details->'installments',
+                                          (item.details->>'fee')::numeric,plan.id);
+    else
+      select * into strict bill from bills where id=item.target_id for update;
+      old_date := (item.details->>'old_pay_date')::date;
+      new_date := (item.details->>'new_pay_date')::date;
+      if bill.supplier_id is null or not coalesce(bill.is_movable,false) or bill.is_recurring
+         or bill.paid_date is not null or new_date is null or new_date < business_day or new_date <= bill.due_date
+         or coalesce(bill.scheduled_pay_date,bill.due_date) is distinct from old_date
+         or coalesce((item.details->>'cost')::numeric,0) <> 0
+         or exists (select 1 from bill_payment_schedules where bill_id=bill.id)
+         or exists (select 1 from bank_transactions where bill_id=bill.id and amount<0) then
+        raise exception 'the bill no longer matches the proposed extension'; end if;
+      update bills set scheduled_pay_date=new_date where id=bill.id;
+      update actions set status='done' where id=item.id;
+      insert into event_log(step,details) values('bill_due_date_move',jsonb_build_object(
+        'action_id',item.id,'plan_id',plan.id,'bill_id',bill.id,'old_pay_date',old_date,'new_pay_date',new_date,
+        'confirmation_ref',btrim(p_confirmation)));
+    end if;
+  end if;
+  insert into seed_forecast_queue(event_id,trigger,business_date) values('bill-action:'||item.id,'bill',business_day)
+    on conflict(event_id) do nothing;
+  return jsonb_build_object('action_id',item.id,'status','done','forecast_queued',true);
+end $$;
+revoke execute on function apply_approved_bill_action(int,text) from public;
+
+-- Post a reconciled statement and its reforecast job in one transaction.
+create or replace function import_bank_statement(p_source text, p_as_of date, p_balance numeric, p_rows jsonb)
+returns jsonb language plpgsql security invoker set search_path=public as $$
+declare
+  business_day date := (now() at time zone 'America/Toronto')::date;
+  opening bank_balance%rowtype;
+  tx bank_transactions%rowtype;
+  invoice invoices%rowtype;
+  row_data record;
+  invoice_key int;
+  reference text;
+  paid numeric;
+  net numeric := 0;
+  inserted int := 0;
+  job_id text;
+begin
+  if nullif(btrim(p_source),'') is null or p_as_of is null or p_as_of > business_day
+     or p_balance is null or p_balance <> round(p_balance,2)
+     or jsonb_typeof(p_rows) is distinct from 'array' then raise exception 'invalid statement'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('bank_statement',0));
+  select * into strict opening from bank_balance order by date desc limit 1 for update;
+  for row_data in
+    select * from jsonb_to_recordset(p_rows)
+      as item(external_id text, booked_on date, amount numeric, description text, invoice_number text)
+    order by booked_on, external_id
+  loop
+    if nullif(btrim(row_data.external_id),'') is null or row_data.booked_on is null
+       or row_data.booked_on > p_as_of or row_data.amount is null or row_data.amount = 0
+       or row_data.amount <> round(row_data.amount,2) then raise exception 'invalid bank row'; end if;
+    invoice_key := null;
+    reference := nullif(upper(btrim(row_data.invoice_number)),'');
+    if reference is null and row_data.amount > 0 then
+      select min(candidate) into reference from (
+        select distinct upper(m[1]) as candidate
+        from regexp_matches(coalesce(row_data.description,''),'\mNB-[0-9]+\M','gi') m
+      ) refs having count(*)=1;
+      if not exists (select 1 from invoices where invoice_number=reference) then reference := null; end if;
+    end if;
+    if reference is not null then
+      select * into strict invoice from invoices where invoice_number=reference for update;
+      if row_data.amount <= 0 or invoice.issued_date > row_data.booked_on or invoice.status = 'draft' then
+        raise exception 'invalid invoice receipt'; end if;
+      invoice_key := invoice.id;
+    end if;
+    select * into tx from bank_transactions where external_source=p_source and external_id=row_data.external_id;
+    if found then
+      if (tx.date,tx.amount,tx.description,tx.invoice_id) is distinct from
+         (row_data.booked_on,row_data.amount,row_data.description,invoice_key) then
+        raise exception 'bank transaction identifier has different data'; end if;
+      continue;
+    end if;
+    if row_data.booked_on < opening.date then raise exception 'new transactions predate the latest balance'; end if;
+    if invoice_key is not null then
+      if invoice.paid_date > row_data.booked_on then raise exception 'receipt predates a recorded invoice payment'; end if;
+      paid := coalesce(invoice.amount_paid,0) + row_data.amount;
+      if paid > invoice.amount then raise exception 'receipt exceeds the invoice balance'; end if;
+      update invoices set
+        import_opening_paid=coalesce(invoice.import_opening_paid,invoice.amount_paid,0),
+        import_opening_paid_on=case when invoice.import_opening_paid is null then invoice.paid_date
+                                    else invoice.import_opening_paid_on end,
+        paid_date=row_data.booked_on, amount_paid=paid,
+        status=case when paid=amount then 'paid' when invoice.status='disputed' then 'disputed' else 'partially_paid' end
+        where id=invoice_key;
+    end if;
+    insert into bank_transactions(date,amount,description,invoice_id,external_source,external_id)
+      values(row_data.booked_on,row_data.amount,row_data.description,invoice_key,p_source,row_data.external_id);
+    net := net + row_data.amount;
+    inserted := inserted + 1;
+  end loop;
+  if inserted = 0 and exists (select 1 from bank_balance where date=p_as_of and balance=p_balance) then
+    return jsonb_build_object('imported',0,'forecast_queued',false); end if;
+  if p_as_of < opening.date or opening.balance + net <> p_balance then
+    raise exception 'statement rows do not reconcile to the closing balance'; end if;
+  insert into bank_balance(date,balance) values(p_as_of,p_balance)
+    on conflict(date) do update set balance=excluded.balance;
+  insert into event_log(step,details) values('bank_statement.imported',
+    jsonb_build_object('source',p_source,'date',p_as_of,'imported',inserted)) returning 'bank:'||id into job_id;
+  insert into seed_forecast_queue(event_id,trigger,business_date) values(job_id,'bank_txn',business_day);
+  return jsonb_build_object('imported',inserted,'forecast_queued',true);
+end $$;
+revoke execute on function import_bank_statement(text,date,numeric,jsonb) from public;
+
+create or replace function imported_invoice_payments_as_of(p_as_of date)
+returns table(invoice_id int, amount_paid numeric, paid_date date)
+language sql stable security invoker set search_path=public as $$
+  select i.id, case when i.import_opening_paid_on <= p_as_of then i.import_opening_paid else 0 end
+       + coalesce(sum(t.amount),0),
+       greatest(max(t.date),case when i.import_opening_paid_on <= p_as_of then i.import_opening_paid_on end)
+    from invoices i
+    left join bank_transactions t on t.invoice_id=i.id and t.external_source is not null and t.date <= p_as_of
+    where i.import_opening_paid is not null and i.issued_date <= p_as_of
+    group by i.id;
+$$;
+revoke execute on function imported_invoice_payments_as_of(date) from public;
+
+create or replace function cash_followups(p_as_of date)
+returns table(action_id int, invoice_id int, invoice_number text, pay_by date,
+              sent_on date, outstanding numeric, outcome text, deadline_missed boolean,
+              signal_type text, signal_message_id text, promised_date date)
+language sql stable security invoker set search_path=public as $$
+  select a.id, i.id, i.invoice_number, (a.details->>'pay_by')::date, sent.day, due.amount,
+    case
+      when due.amount <= 0 then 'paid'
+      when received.amount > 0 then 'partially_paid'
+      when signal.type='dispute' then 'disputed'
+      when signal.type='promise' then 'promised'
+      when signal.type='remittance' then 'remittance_received'
+      when greatest((a.details->>'pay_by')::date,signal.promised_date) < p_as_of then
+        case when bank.day >= greatest((a.details->>'pay_by')::date,signal.promised_date)
+             then 'missed' else 'payment_unverified' end
+      when sent.captured then 'awaiting_demo_reply' else 'awaiting_reply'
+    end,
+    coalesce(due.amount > 0 and greatest((a.details->>'pay_by')::date,signal.promised_date) < p_as_of
+             and bank.day >= greatest((a.details->>'pay_by')::date,signal.promised_date),false),
+    signal.type, signal.source_email_id, signal.promised_date
+  from actions a join invoices i on a.target_id=i.id and a.target_type='invoice'
+  join lateral (select (min(e.received_at) at time zone 'America/Toronto')::date as day,
+                       min(e.received_at) as sent_at, bool_or(e.source='outbound_mailpit') as captured from emails e
+                where e.thread_id='action:'||a.id
+                  and ((e.source='outbound_gmail' and 'gmail_accepted'=any(e.labels))
+                    or (e.source='outbound_mailpit' and 'captured_mailpit'=any(e.labels)))) sent
+    on sent.day <= p_as_of
+  left join imported_invoice_payments_as_of(p_as_of) imported on imported.invoice_id=i.id
+  cross join lateral (select i.amount-coalesce(imported.amount_paid,
+    case when i.paid_date <= p_as_of then i.amount_paid end,0) as amount) due
+  cross join lateral (select sum(t.amount) as amount from bank_transactions t
+    where t.invoice_id=i.id and t.amount > 0 and t.date between sent.day and p_as_of) received
+  cross join (select max(date) as day from bank_balance where date <= p_as_of) bank
+  left join lateral (
+    select s.type, s.source_email_id, s.promised_date from payment_signals s join emails e on e.message_id=s.source_email_id
+    where s.invoice_id=i.id and s.validation_status='validated' and e.received_at >= sent.sent_at and
+      (e.received_at at time zone 'America/Toronto')::date <= p_as_of
+    order by e.received_at desc,s.id desc limit 1
+  ) signal on true
+  where a.type in ('reminder','discount_offer') and a.status in ('sent','captured_mailpit')
+    and a.details->>'pay_by' is not null
+  order by sent.day desc,a.id desc;
+$$;
+revoke execute on function cash_followups(date) from public;
+
+create or replace function queue_cash_monitoring(p_daily boolean default true)
+returns integer language plpgsql security invoker set search_path=public as $$
+declare business_day date := (now() at time zone 'America/Toronto')::date; queued int;
+begin
+  insert into seed_forecast_queue(event_id,trigger,business_date)
+    select 'follow-up:'||f.action_id||':'||due.day,'daily',business_day
+      from cash_followups(business_day) f
+      cross join lateral (select greatest(f.pay_by,f.promised_date) as day) due
+      where f.outstanding > 0 and due.day < business_day
+    union all
+    select 'daily:'||business_day,'daily',business_day where p_daily
+    on conflict(event_id) do nothing;
+  get diagnostics queued = row_count;
+  return queued;
+end $$;
+revoke execute on function queue_cash_monitoring(boolean) from public;
+
+-- The next later revision tells us which date was known at an earlier cutoff.
+create or replace function bill_dates_before_later_changes(p_as_of date)
+returns table(bill_id int, scheduled_on date)
+language sql stable security invoker set search_path=public as $$
+  select distinct on ((details->>'bill_id')::int) (details->>'bill_id')::int, (details->>'old_pay_date')::date
+  from event_log
+  where step='bill_due_date_move' and ts >= (p_as_of + 1)::timestamp at time zone 'America/Toronto'
+  order by (details->>'bill_id')::int,ts,id
+$$;
+revoke execute on function bill_dates_before_later_changes(date) from public;
+
 -- ---------------------------------------------------------------- seed + incidents (admin / scoring only)
 
 -- What the database was seeded with: {"mode": "healthy"|"story", "today": ..., "seed": 42}.
@@ -843,16 +1228,26 @@ begin
     grant all on all tables in schema public to service_role;
     grant all on all sequences in schema public to service_role;
     grant execute on function save_cash_risk_case(jsonb) to service_role;
+    grant execute on function stage_demo_reminders(jsonb,int) to service_role;
     grant execute on function claim_email_forecast(text) to service_role;
+    grant execute on function claim_email_forecast(text,boolean) to service_role;
     grant execute on function claim_seed_forecast(text) to service_role;
+    grant execute on function claim_seed_forecast(text,boolean) to service_role;
     grant execute on function finish_forecast_job(text,text,text,boolean) to service_role;
     grant execute on function decide_action_plan(text,text,text,jsonb) to service_role;
-    grant execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text) to service_role;
+    grant execute on function approve_demo_overdraft_plan(text,text,jsonb) to service_role;
+    grant execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text,text) to service_role;
     grant execute on function complete_plan_email(int,text,text) to service_role;
     grant execute on function confirm_bill_payment_schedule(int,text,jsonb,numeric,text) to service_role;
     grant execute on function allocate_bill_payment(int,int,numeric) to service_role;
     grant execute on function bill_payment_schedule_as_of(date) to service_role;
     grant execute on function apply_bill_due_date_move(int) to service_role;
+    grant execute on function apply_approved_bill_action(int,text) to service_role;
+    grant execute on function import_bank_statement(text,date,numeric,jsonb) to service_role;
+    grant execute on function imported_invoice_payments_as_of(date) to service_role;
+    grant execute on function cash_followups(date) to service_role;
+    grant execute on function queue_cash_monitoring(boolean) to service_role;
+    grant execute on function bill_dates_before_later_changes(date) to service_role;
   end if;
 end $$;
 

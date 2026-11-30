@@ -63,7 +63,7 @@ function Card({e}: {e: Ev}) {
       return wrap('', ic(Wrench, 'var(--lime)'), TOOL_LABEL[d.tool] || d.tool, a && Object.keys(a).length ? <span title={raw}>{callSummary(d.tool, a) || <span className="mono">{raw.slice(0, 140)}</span>}</span> : null);
     }
     case 'agent.tool_result': {
-      if (d.tool === 'test_plans' && (d.tests || []).length) {
+      if ((d.tests || []).length) {
         const ok = d.tests.filter((x: any) => !x.error);
         const best = ok.reduce((a: any, b: any) => (a && a.p_after <= b.p_after ? a : b), null);
         return wrap(best?.meets_target ? 'lime' : '', ic(CheckCircle2, best?.meets_target ? 'var(--lime)' : 'var(--muted)'),

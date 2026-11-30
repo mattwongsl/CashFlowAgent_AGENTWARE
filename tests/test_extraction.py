@@ -2,7 +2,7 @@
 import unittest
 from pydantic import ValidationError
 from app.email_pipeline.models import Extraction
-from app.email_pipeline.validation import validate, save_observations, resolve_date
+from app.email_pipeline.validation import validate, save_observations, resolve_date, verified_mailpit_dispute
 
 
 class ExtractionTests(unittest.TestCase):
@@ -20,6 +20,16 @@ class ExtractionTests(unittest.TestCase):
         signals, review = validate(self.email, result, lambda _: self.invoice)
         self.assertFalse(review)
         self.assertEqual(signals[0]["promised_date"], "2026-12-18")
+
+    def test_demo_dispute_needs_matching_invoice_sender(self):
+        email = {**self.email, "source": "mailpit",
+                 "body_text": "We dispute invoice NB-12345 because the delivered cartons were damaged. Please contact us."}
+        result, signals = verified_mailpit_dispute(email, lambda _: self.invoice)
+        self.assertEqual(result.classification, "invoice_dispute")
+        self.assertEqual(signals[0]["type"], "dispute")
+        self.assertEqual(signals[0]["invoice_id"], 5)
+        self.assertIsNone(verified_mailpit_dispute({**email, "from_address": "someone@example.ca"},
+                                                  lambda _: self.invoice))
 
     def test_unknown_sender_and_invented_evidence_require_review(self):
         result = Extraction(classification="payment_promise", signals=[self.signal])

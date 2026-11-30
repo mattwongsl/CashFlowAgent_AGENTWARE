@@ -90,8 +90,9 @@ def summarise(inp: ForecastInputs, sim: SimOutput, det: SimOutput | None, *, see
 def forecast_record(result: ForecastResult, trigger: str = "manual") -> dict:
     """Serialize the forecast for the database and the analyst handoff."""
     weekly = [{k: r[k] for k in ("week", "start", "end", "low_p10", "low_p50", "low_p90", "end_p50",
-                                 "p_negative", "expected_inflow", "expected_outflow")} for r in result.weekly]
+                                 "p_negative", "p_shortfall", "expected_inflow", "expected_outflow")} for r in result.weekly]
     details = {"as_of": result.as_of, "p_shortfall_91d": result.p_shortfall_91d, "needs_action": result.needs_action,
+               "credit_line": result.credit_line,
                "riskiest_day": result.riskiest_day, "first_risky_day": result.first_risky_day,
                "risk_threshold": result.risk_threshold, "gaps": result.gaps,
                "daily": [{k: v for k, v in r.items() if k != "event_items"} for r in result.daily]}
@@ -139,9 +140,13 @@ def _days_below(sim: SimOutput) -> float:
 
 def _evaluate(base_inp: ForecastInputs, base_sim: SimOutput, levers: list[C.Lever], n: int, seed: int,
               *, label: str | None = None, kind: str | None = None, is_plan: bool = False,
-              windows: list[dict] | None = None) -> ChangeEvaluation:
-    after_inp = C.apply_all(base_inp, levers)
-    after = simulate(after_inp, n, seed) if levers else base_sim
+              windows: list[dict] | None = None,
+              prepared: tuple[ForecastInputs, SimOutput] | None = None) -> ChangeEvaluation:
+    if prepared is None:
+        after_inp = C.apply_all(base_inp, levers)
+        after = simulate(after_inp, n, seed) if levers else base_sim
+    else:
+        after_inp, after = prepared
     W = base_inp.horizon_weeks
     pb, pa = float(base_sim.shortfall.mean()), float(after.shortfall.mean())
     wb = (base_sim.balance.reshape(n, W, 7).min(2) < -base_sim.credit_line).mean(0)
@@ -212,6 +217,17 @@ def evaluate_changes(as_of: date | str | None = None, changes: list[C.Lever] | C
                   config=config)
     n = n or inp.config.n_sims
     return _evaluate(inp, simulate(inp, n, seed), levers, n, seed)
+
+
+def compare_forecast(inputs: ForecastInputs, baseline: ForecastResult, base_sim: SimOutput,
+                     changes: list[C.Lever]) -> tuple[ChangeEvaluation, ForecastResult]:
+    """Compare a plan and summarize its daily risk using one new simulation."""
+    adjusted = C.apply_all(inputs, changes) if changes else inputs
+    after = simulate(adjusted, base_sim.n, base_sim.seed) if changes else base_sim
+    comparison = _evaluate(inputs, base_sim, changes, base_sim.n, base_sim.seed,
+                           windows=baseline.gaps, prepared=(adjusted, after))
+    result = summarise(adjusted, after, None, seed=base_sim.seed) if changes else baseline
+    return comparison, result
 
 
 def candidate_fixes(inp: ForecastInputs, base_sim: SimOutput, gaps: list[dict] | None = None

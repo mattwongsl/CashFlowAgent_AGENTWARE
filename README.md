@@ -169,8 +169,9 @@ Start the API and the web app in two terminals:
 cd frontend && npm ci && npm run dev
 ```
 
-Open **http://127.0.0.1:5173/mission** and paste your `DASHBOARD_API_TOKEN`. The ledger dashboard
-is at http://127.0.0.1:5173/.
+Open **http://127.0.0.1:5173/** and paste your `DASHBOARD_API_TOKEN`. Cash Overview shows
+the forecast and the next decision. Use Control Center to add a change and Mission Control
+to watch the investigation.
 
 ## Run the demo
 
@@ -191,6 +192,24 @@ buttons: **Hard case** (problems too big to fix without the bank), **3 random pr
 check** (no injection) and **Inject new information** (choose the problems yourself).
 
 No browser? `python -m app.mission --scenario demo --pace 0.6` runs the same mission in the terminal.
+
+### Run an email-triggered demo
+
+Start Mailpit on HTTP port 8025 and SMTP port 1025, then run:
+
+```bash
+python -m scripts.watch_email_forecasts --inbox mailpit
+```
+
+1. In **Control Center**, select an invoice and send a test email.
+2. Open **Watch in Mission Control** on the change to follow classification, the forecast,
+   and the options the analyst tests. Completed runs can use the saved investigation trace.
+3. Return to **Action outcomes** to see captured emails or review an owner decision. A sent
+   reminder records the outreach. A payment reply or bank receipt can trigger another forecast.
+
+See [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md) for the demo-only automatic reminder setting and
+Gmail setup. The [upgrade guide](docs/analyst-handoff.md#follow-up-and-schedule-changes) covers
+bank CSV imports, follow-up and supplier schedule changes.
 
 ## Day-to-day commands
 
@@ -248,10 +267,10 @@ This is a hackathon prototype on synthetic data, not a production finance system
 - The dashboard uses one shared token: no per-user accounts, no TLS. Keep it on localhost.
 - Gmail sending is a single-user prototype. Gmail accepting a message does not prove delivery, and a
   failure after sending starts needs manual reconciliation (see [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md)).
-- Only reminders and discount offers are sent automatically after approval. Borrowing and payments
-  are recorded for the owner, not executed.
-- The model provider's rate limits make a full investigation take minutes; Mission Control paces
-  its calls and waits when asked to.
+- Gmail reminders and discount offers require plan approval. Configured demo reminders can be
+  captured automatically in Mailpit. Simulated overdraft availability still requires owner approval.
+- Model rate limits can delay or interrupt an investigation. Mission Control can show verified
+  results from tests that completed before the delay.
 
 ## Team
 

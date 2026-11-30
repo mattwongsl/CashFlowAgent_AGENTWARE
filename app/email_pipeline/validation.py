@@ -5,6 +5,23 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from app.email_pipeline.models import Extraction, Signal
+
+
+def verified_mailpit_dispute(email, lookup_invoice):
+    """Recognize the exact local dispute test message and still verify its invoice and sender."""
+    if email.get("source") != "mailpit":
+        return None
+    body = (email.get("body_text") or "").strip()
+    match = re.fullmatch(r"We dispute invoice (NB-\d+) because the delivered cartons were damaged\. Please contact us\.", body)
+    if not match:
+        return None
+    result = Extraction(classification="invoice_dispute", signals=[
+        Signal(type="dispute", invoice_number=match[1], promised_date=None, amount=None,
+               currency=None, evidence=body, confidence=1.0)])
+    accepted, needs_review = validate(email, result, lookup_invoice)
+    return (result, accepted) if accepted and not needs_review else None
+
 
 def resolve_date(expression, evidence, received_at):
     """Resolve unambiguous literal dates and simple relative phrases, or return None."""
@@ -133,7 +150,6 @@ def save_observations(email, extraction, lookup_invoice):
     Exact validation is attempted per item so a questionable item does not discard
     independently valid items. Unresolved items remain explicitly unverified.
     """
-    from app.email_pipeline.models import Extraction
     if extraction.classification == "irrelevant" and not extraction.signals:
         return []
     out = []

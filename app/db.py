@@ -139,14 +139,22 @@ def get_unpaid_invoices_as_of(as_of: date | str) -> list[Row]:
     query = (
         client().table("invoices")
         .select("id, invoice_number, customer_id, issued_date, due_date, amount, paid_date, amount_paid, "
-                "status, customers(name, payment_terms_days)")
+                "status, import_opening_paid, customers(name, payment_terms_days)")
         .lte("issued_date", cutoff)
         .neq("status", "draft")
         .order("id")
     )
 
+    rows = _all(query)
+    imported = {}
+    if any(row.get("import_opening_paid") is not None for row in rows):
+        imported = {row["invoice_id"]: row for row in _all(client().rpc(
+            "imported_invoice_payments_as_of", {"p_as_of": cutoff}))}
     unpaid = []
-    for invoice in _all(query):
+    for invoice in rows:
+        invoice.pop("import_opening_paid", None)
+        if payment := imported.get(invoice["id"]):
+            invoice.update(amount_paid=payment["amount_paid"], paid_date=payment["paid_date"])
         _num(invoice, "amount", "amount_paid")
         customer = invoice.pop("customers", None) or {}
         invoice["customer_name"] = customer.get("name")
@@ -294,13 +302,24 @@ def get_upcoming_bills(until_date: date | str | None = None, *, as_of: date | st
 
     q = (client().table("bills")
          .select("id, supplier_id, category, amount, bill_date, due_date, scheduled_pay_date, is_movable, "
-                 "is_recurring, description, paid_date, suppliers(name)")
+                 "is_recurring, description, reference, paid_date, suppliers(name,email)")
          .or_(f"bill_date.lte.{cutoff},is_recurring.is.true")
          .order("id"))
     q = _unpaid_bill_filter(q, cutoff, schedules)
     rows = []
+    previous_dates = {}
+    if cutoff < datetime.now(ZoneInfo("America/Toronto")).date().isoformat():
+        try:
+            changes = _all(client().rpc("bill_dates_before_later_changes", {"p_as_of": cutoff}))
+            previous_dates = {change["bill_id"]: change["scheduled_on"] for change in changes}
+        except APIError as exc:
+            if exc.code not in ("PGRST202", "42883"):
+                raise
     for r in _all(q):
-        r["supplier_name"] = (r.pop("suppliers", None) or {}).get("name")
+        supplier = r.pop("suppliers", None) or {}
+        r["supplier_name"], r["supplier_email"] = supplier.get("name"), supplier.get("email")
+        if r["id"] in previous_dates:
+            r["scheduled_pay_date"] = previous_dates[r["id"]]
         r.pop("paid_date")        # unpaid as of as_of by construction; a later paid_date is future knowledge
         rows.append(_num(r, "amount"))
     return _expand_bill_payments(rows, schedules, until, planned_cutoff=True)
@@ -402,6 +421,19 @@ def get_bank_transactions(
         query = query.lte("date", _iso(as_of))
 
     return [_num(row, "amount") for row in _all(query)]
+
+
+def import_bank_statement(source: str, as_of: date, balance: str, rows: list[Row]) -> Row:
+    return client().rpc("import_bank_statement", {"p_source": source, "p_as_of": _iso(as_of),
+                        "p_balance": balance, "p_rows": rows}).execute().data
+
+
+def get_cash_followups(as_of: date) -> list[Row]:
+    return [_num(row, "outstanding") for row in _all(client().rpc("cash_followups", {"p_as_of": _iso(as_of)}))]
+
+
+def queue_cash_monitoring(daily: bool = False) -> int:
+    return int(client().rpc("queue_cash_monitoring", {"p_daily": daily}).execute().data)
 
 
 def get_credit_facilities() -> list[Row]:
@@ -574,24 +606,30 @@ def approved_plan_email_actions(limit: int = 25, after_id: int = 0) -> list[Row]
 
 
 def claim_plan_email(action_id: int, details: Row, invoice: Row, recipient: str, sender: str,
-                     subject: str, body: str, message_id: str) -> bool:
+                     subject: str, body: str, message_id: str, *, transport: str = 'gmail') -> bool:
     return bool(client().rpc('claim_plan_email', {'p_action_id': action_id, 'p_details': details,
         'p_invoice': invoice, 'p_recipient': recipient, 'p_sender': sender, 'p_subject': subject,
-        'p_body': body, 'p_message_id': message_id}).execute().data)
+        'p_body': body, 'p_message_id': message_id, 'p_transport': transport}).execute().data)
 
 
-def complete_plan_email(action_id: int, message_id: str, gmail_id: str) -> bool:
+def complete_plan_email(action_id: int, message_id: str, gmail_id: str | None) -> bool:
     return bool(client().rpc('complete_plan_email', {'p_action_id': action_id,
         'p_message_id': message_id, 'p_gmail_id': gmail_id}).execute().data)
 
 
-def claim_email_forecast(token: str) -> Row | None:
-    rows = client().rpc("claim_email_forecast", {"p_token": token}).execute().data or []
+def claim_email_forecast(token: str, *, mailpit_workflow: bool = False) -> Row | None:
+    params = {"p_token": token}
+    if mailpit_workflow:
+        params["p_mailpit_workflow"] = True
+    rows = client().rpc("claim_email_forecast", params).execute().data or []
     return rows[0] if rows else None
 
 
 def claim_seed_forecast(token: str) -> Row | None:
-    rows = client().rpc('claim_seed_forecast', {'p_token': token}).execute().data or []
+    params = {'p_token': token}
+    if os.getenv('DEMO_AUTO_ACCEPT_OVERDRAFT') == '1':
+        params['p_demo_overdraft'] = True
+    rows = client().rpc('claim_seed_forecast', params).execute().data or []
     return rows[0] if rows else None
 
 
@@ -694,16 +732,43 @@ def decide_action_plan(plan_id: str, decision: str, client_actor: str, terms: li
     return data[0] if isinstance(data, list) else data
 
 
+def approve_demo_overdraft_plan(plan_id: str, client_actor: str, terms: list[Row]) -> Row:
+    data = client().rpc('approve_demo_overdraft_plan', {'p_plan_id': plan_id,
+                        'p_client_actor': client_actor, 'p_terms': terms}).execute().data
+    return data[0] if isinstance(data, list) else data
+
+
+def demo_overdraft_as_of(day: date) -> Row:
+    if os.getenv('DEMO_AUTO_ACCEPT_OVERDRAFT') != '1':
+        return {}
+    cutoff = datetime.combine(day + timedelta(days=1), datetime.min.time(), ZoneInfo('America/Toronto'))
+    rows = (client().table('event_log').select('details').eq('step', 'demo.overdraft_activated')
+            .lt('ts', cutoff.isoformat()).order('id', desc=True).limit(1).execute().data or [])
+    return rows[0]['details'] if rows else {}
+
+
 def get_action_plan(plan_id: str) -> Row | None:
     rows = (client().table("action_plans").select("*,action_plan_decisions(*),actions(*)")
             .eq("id", plan_id).limit(1).execute().data)
     return rows[0] if rows else None
 
 
+def get_bill_action_plan_id(event_id: str | None) -> str | None:
+    prefix, _, action_id = (event_id or '').partition(':')
+    if prefix != 'bill-action' or not action_id.isdecimal():
+        return None
+    return (get_action(int(action_id)) or {}).get('plan_id')
+
+
 def apply_bill_due_date_move(action_id: int) -> Row:
     """Apply a verified action once, using its recorded dates and bundle decision."""
     data = client().rpc("apply_bill_due_date_move", {"p_action_id": action_id}).execute().data
     return data[0] if isinstance(data, list) else data
+
+
+def apply_approved_bill_action(action_id: int, confirmation: str | None) -> Row:
+    return client().rpc("apply_approved_bill_action",
+                        {"p_action_id": action_id, "p_confirmation": confirmation}).execute().data
 
 
 def get_payment_review_emails(as_of: date | str) -> list[Row]:
@@ -925,4 +990,5 @@ def get_snapshot(as_of: date | str, horizon_weeks: int = 13) -> Row:
         "upcoming_bills": get_upcoming_bills(horizon_end, as_of=day),
         "order_book": get_order_book(as_of=day),
         "credit_facilities": get_credit_facilities(),
+        **({"demo_overdraft": demo} if (demo := demo_overdraft_as_of(day)) else {}),
     }

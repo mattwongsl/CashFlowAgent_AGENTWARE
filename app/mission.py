@@ -40,6 +40,11 @@ OUT = Path("out/missions")
 MISSIONS: dict[str, dict] = {}
 _LOCK = threading.Lock()
 N_PATHS = 160
+MISSION_GUIDANCE = (
+    "Keep this live run moving. Inspect the main gap and the evidence that could change the plan. "
+    "Use test_free_shortlist for initial free comparisons and test_plans for relevant alternatives. Use size_overdraft=true instead of "
+    "guessing several limits. When the evidence and comparisons support a winner, hand it over in the next turn."
+)
 
 
 
@@ -51,12 +56,13 @@ def _adaption_call(client, key: str | None, model: str, messages: list[dict]) ->
     Same request as the analyst's own client (same compaction and output cap), but it reads the rate-limit headers so a limited run waits exactly
     until the provider's window resets instead of failing.
     """
-    from app.cash_risk_analyst import (INSTRUCTIONS, MODEL_TURN_OUTPUT_TOKENS, RESPONSES_URL, TOOLS,
-                                       compact_model_input)
+    from app.cash_risk_analyst import (AdaptionRateLimitError, INSTRUCTIONS, MODEL_TURN_OUTPUT_TOKENS,
+                                       RESPONSES_URL, TOOLS, compact_model_input)
     if not key:
         raise RuntimeError("Set ADAPTION_API_KEY to investigate a forecast above the threshold.")
     r = client.post(RESPONSES_URL, headers={"Authorization": f"Bearer {key}"},
-                    json={"model": model, "instructions": INSTRUCTIONS, "input": compact_model_input(messages),
+                    json={"model": model, "instructions": INSTRUCTIONS + "\n\n" + MISSION_GUIDANCE,
+                          "input": compact_model_input(messages),
                           "tools": TOOLS, "store": False,
                           # DeepSeek's hidden reasoning counts toward this cap, so a planning turn needs more room
                           # than the analyst's default; configurable, never below the analyst's own value
@@ -69,9 +75,10 @@ def _adaption_call(client, key: str | None, model: str, messages: list[dict]) ->
         return 200, out, 0.0, ""
     wait = 10.0
     h = r.headers
+    retry_delay = AdaptionRateLimitError.from_response(model, r).retry_after_seconds if r.status_code == 429 else None
     try:
-        if h.get("retry-after"):
-            wait = float(h["retry-after"])
+        if retry_delay is not None:
+            wait = retry_delay
         elif h.get("x-ratelimit-reset"):
             wait = float(h["x-ratelimit-reset"]) - time.time()
     except ValueError:
@@ -79,7 +86,7 @@ def _adaption_call(client, key: str | None, model: str, messages: list[dict]) ->
     wait = min(max(wait, 2.0) + 1.0, 65.0)
     try:
         body = r.json()
-        msg = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else body.get("error") or body.get("detail")
+        msg = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else body.get("error") or body.get("detail") or body.get("message")
     except ValueError:
         msg = None
     note = "; ".join(x for x in (excerpt(str(msg), 140) if msg else None,
@@ -93,7 +100,7 @@ def _test_summaries(tool: str | None, result, arguments=None) -> list[dict]:
     if tool == "test_fixes":
         one = _test_summary(tool, result, arguments)
         return [one] if one else []
-    if tool != "test_plans":
+    if tool not in ("test_plans", "test_free_shortlist"):
         return []
     if isinstance(result, str):
         try:
@@ -326,9 +333,9 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
             # 3. simulate the next 91 days, exactly as the analyst will see them
             config = DEFAULT.replace(risk_threshold=risk_limit, shortfall_target=risk_limit)
             snapshot = load_snapshot(as_of, DEFAULT.horizon_weeks)
-            signals = normalise_signals([s for s in db.get_payment_signals(as_of)
-                                         if s.get("validation_status") == "validated"], as_of)
-            inputs = build_inputs(as_of, snapshot=snapshot, signals=signals, config=config)
+            signals = db.get_payment_signals(as_of)
+            validated = normalise_signals([s for s in signals if s.get("validation_status") == "validated"], as_of)
+            inputs = build_inputs(as_of, snapshot=snapshot, signals=validated, config=config)
             _event(m, "mission.simulating", n_sims=config.n_sims, days=inputs.horizon_days)
             result, sim, _ = run_forecast(inputs=inputs, seed=42, return_sim=True)
             m["forecast"] = _forecast_artifact(result, sim)
@@ -356,7 +363,8 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
                 names: dict[str, str] = {}
                 seen: set[str] = set()
                 recent: list[float] = []
-                rpm = max(1, int(os.getenv("ADAPTION_CALLS_PER_MINUTE", "6")))
+                rpm = max(0, int(os.getenv("ADAPTION_CALLS_PER_MINUTE", "0")))
+                max_rate_wait = max(0, int(os.getenv("CASH_RISK_MAX_RATE_LIMIT_WAIT_SECONDS", "10")))
                 import app.cash_risk_analyst as analyst
                 with httpx.Client(timeout=90) as client:
                     def respond(messages: list[dict]) -> dict:
@@ -371,23 +379,22 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
                                 _event(m, "agent.tool_result", tool=tool, output=excerpt(item.get("output"), 600), **extra)
                         m["usage"]["llm_calls"] += 1
                         _event(m, "agent.thinking", turn=m["usage"]["llm_calls"], model=model)
-                        # stay under the provider's per-minute inference limit (observed: ~6-7 calls per rolling minute)
-                        recent[:] = [t for t in recent if time.time() - t < 60]
-                        if len(recent) >= rpm:
-                            pause = 60 - (time.time() - recent[0]) + 0.5
+                        recent[:] = [t for t in recent if time.monotonic() - t < 60]
+                        if rpm and len(recent) >= rpm:
+                            pause = 60 - (time.monotonic() - recent[0]) + 0.5
                             _event(m, "agent.waiting", reason=f"Pacing model calls to stay within the provider's limit "
                                                               f"({rpm}/min): next call in {pause:.0f}s")
                             for _ in range(int(pause * 4)):
                                 time.sleep(0.25)
                                 control.check()
                         waited = 0.0
-                        while True:  # rate limits: wait for the provider's window to reset, visibly
+                        while True:
+                            recent.append(time.monotonic())
                             status, out, wait, note = control.run_with_kill_switch(_adaption_call, client, key, model,
                                                                                     messages)
-                            recent.append(time.time())
                             if status == 200:
                                 break
-                            if status == 429 and waited + wait > 300:
+                            if status == 429 and waited + wait > max_rate_wait:
                                 raise analyst.AdaptionRateLimitError(model, int(wait))
                             if status != 429:
                                 raise RuntimeError(f"Adaption returned HTTP {status} for {model}.")
@@ -421,7 +428,8 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
                            reason=f"risk {result.p_shortfall_91d:.1%} is above the {result.risk_threshold:.0%} limit")
                     report = run_case(as_of, trigger or ("email" if new_emails else "bill" if m["incidents"] else "daily"),
                                       respond, event_id=mid, model=model, risk_limit=risk_limit, save=True,
-                                      max_tool_calls=budget)
+                                      max_tool_calls=budget, snapshot=snapshot, signals=signals,
+                                      prepared_forecast=(result, sim, inputs))
                 control.check()
                 m["tests"] = [x for t in report.get("trace", [])
                               for x in _test_summaries(t.get("tool"), t.get("result"), t.get("arguments"))]

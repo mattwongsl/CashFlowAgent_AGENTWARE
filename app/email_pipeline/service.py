@@ -12,7 +12,7 @@ import concurrent.futures
 from app import control, db
 from app.audit import audit, excerpt
 from app.email_filter import build_context, filter_email
-from app.email_pipeline.validation import save_observations
+from app.email_pipeline.validation import save_observations, verified_mailpit_dispute
 from app.llm import LLMError
 
 
@@ -130,18 +130,25 @@ def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None, only_i
             if not decision.passed_filter:
                 status, classification, model, signals, extraction = "irrelevant", decision.reason, None, [], None
             else:
-                stage = "extraction"
-                result = _extract_with_kill_switch(extractor, email)
+                stage = "validation"
+                verified = verified_mailpit_dispute(email, invoice_with_customer)
+                if verified:
+                    result, signals = verified
+                    model, usage = "verified-dispute", {}
+                else:
+                    stage = "extraction"
+                    result = _extract_with_kill_switch(extractor, email)
+                    model = getattr(extractor, "model", None)
+                    usage = getattr(extractor, "last_usage", None) or {}
+                    stage = "validation"
+                    signals = save_observations(email, result, invoice_with_customer)
                 extraction = result.model_dump(mode="json")
-                usage = getattr(extractor, "last_usage", None) or {}
                 audit("email.extracted", message_id=message_id, classification=result.classification,
                       proposals=[{"type": x.type, "invoice_number": x.invoice_number, "promised_date": x.promised_date,
                                   "amount": x.amount, "evidence": excerpt(x.evidence, 120)} for x in result.signals],
-                      model=getattr(extractor, "model", None), **usage)
-                stage = "validation"
-                signals = save_observations(email, result, invoice_with_customer)
+                      model=model, **usage)
                 status = "irrelevant" if result.classification == "irrelevant" and not signals else "processed"
-                classification, model = result.classification, getattr(extractor, "model", None)
+                classification = result.classification
             stage = "persistence"
             if not db.finish_email(message_id, token, decision.passed_filter, classification, model, status, signals, extraction):
                 counts["lease_lost"] += 1

@@ -8,7 +8,8 @@ const asOf = '2026-01-02';
 describe('Analyst case', () => {
   it('shows missing reports for the selected date', () => {
     const html = renderToStaticMarkup(<AnalystCase data={{as_of: asOf, report: null, plan_state: null}}/>);
-    expect(html).toContain('No analyst run has been saved for 2026-01-02');
+    expect(html).toContain('2026-01-02');
+    expect(html).toContain('Start an email investigation');
   });
 
   it('shows a paid bundle, draft, and conditional risk', () => {
@@ -38,6 +39,6 @@ describe('Analyst case', () => {
     expect(html).toContain('15.00%');
     data.plan_state = {decision: 'approved', decided_at: null, actions: []};
     html = renderToStaticMarkup(<AnalystCase data={data}/>);
-    expect(html).toContain('Ready for executor');
+    expect(html).toContain('>Approved<');
   });
 });

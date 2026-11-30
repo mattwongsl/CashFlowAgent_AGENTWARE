@@ -1,5 +1,5 @@
 import {createContext, useContext, useEffect, useMemo, useRef, useState} from 'react';
-import {Link, NavLink, Navigate, Route, Routes, useLocation} from 'react-router-dom';
+import {Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
 import {AnimatePresence, LayoutGroup, motion} from 'framer-motion';
 import {Activity, BookOpen, Dices, FlaskConical, Play, RotateCcw, ShieldCheck, Sparkles, Zap} from 'lucide-react';
 import './mission.css';
@@ -8,10 +8,16 @@ import type {Ev, Mission} from './lib';
 import {AgentCore, Cursor, Fan, FutureCloud, Num, RiskDial} from './visuals';
 import {Timeline} from './Timeline';
 
+type WorkerRun = {message_id: string; subject: string; received_at: string; source?: string;
+  extraction?: {status: string; classification?: string; error_code?: string};
+  job?: {status: string; last_error?: string}; forecast?: {risk?: number; risk_limit?: number; plan_risk?: number};
+  actions?: {automatic?: boolean; status: string}[]};
 type Ctx = {state: any; runId: string | null; setRunId: (id: string | null) => void; mission: Mission | null; events: Ev[];
+  workerRun?: WorkerRun;
   start: (body: any) => Promise<void>; busy: boolean; err: string; setErr: (s: string) => void};
 const C = createContext<Ctx>(null as any);
 const useM = () => useContext(C);
+const hasReplay = (value: {items: Ev[]}) => value.items.length > 0;
 
 /* ---------------------------------------------------------------- shell */
 function keyFromHash() {                                  // #key=... (never sent to the server) for kiosk/demo screens
@@ -47,9 +53,13 @@ function Connect({onDone, msg}: {onDone: (t: string) => void; msg?: string}) {
 }
 
 function Shell({onBadKey}: {onBadKey: () => void}) {
+  const loc = useLocation();
+  const navigate = useNavigate();
   const {data: state, error: stateErr} = usePoll<any>('state', 1500);
+  const {data: workflow, error: workflowError} = usePoll<{items: WorkerRun[]}>('workflow', 2500);
   useEffect(() => { if (stateErr === 'Access key missing or invalid') onBadKey(); }, [stateErr]);
   const [runId, setRunId] = useState<string | null>(null);
+  const [followedEvent, setFollowedEvent] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   useEffect(() => {                                          // follow the running mission, else the latest
@@ -57,25 +67,45 @@ function Shell({onBadKey}: {onBadKey: () => void}) {
     if (state.running?.id && state.running.id !== runId) setRunId(state.running.id);
     else if (!runId && state.missions?.[0]) setRunId(state.missions[0].id);
   }, [state, runId]);
+  const requestedEvent = new URLSearchParams(loc.search).get('event');
+  useEffect(() => {
+    if (requestedEvent || state?.running || busy) return;
+    const active = workflow?.items.find(item => ['processing', 'pending'].includes(item.job?.status || '') ||
+      (item.source !== 'ledger' && !item.job && (!item.extraction || item.extraction.status === 'processing')
+        && Date.now() - new Date(item.received_at).getTime() < 180000));
+    if (active) setFollowedEvent(active.message_id);
+  }, [workflow, requestedEvent, state?.running, busy]);
+  const eventId = requestedEvent || (!state?.running ? followedEvent : null);
+  const workerRun = workflow?.items.find(item => item.message_id === eventId);
   const running = state?.running?.id === runId;
-  const {data: mission} = usePoll<Mission>(runId ? `runs/${runId}` : null, running ? 900 : 4000, [runId]);
-  const events = useRunEvents(runId);
+  const {data: mission} = usePoll<Mission>(runId && !eventId ? `runs/${runId}` : null, running ? 900 : 4000, [runId]);
+  const {events: liveEvents, error: eventError} = useRunEvents(eventId || runId);
+  const replayPath = workerRun && ['done', 'failed'].includes(workerRun.job?.status || '') && liveEvents.length === 0
+    ? `workflow-replay?event_id=${encodeURIComponent(workerRun.message_id)}` : null;
+  const {data: replay, error: replayError} = usePoll<{event_id: string; items: Ev[]}>(replayPath, 2500, [], hasReplay);
+  const replayEvents = replay?.event_id === workerRun?.message_id ? (replay?.items || []) : [];
+  const replaying = liveEvents.length === 0 && replayEvents.length > 0;
+  const events = replaying ? replayEvents : liveEvents;
+  function selectRun(id: string | null) {
+    setFollowedEvent(null);
+    if (requestedEvent) navigate(loc.pathname, {replace: true});
+    setRunId(id);
+  }
   const start = async (body: any) => {
     setBusy(true); setErr('');
-    try { const r = await api('run', {method: 'POST', body}); setRunId(r.mission_id); }
+    try { const r = await api('run', {method: 'POST', body}); selectRun(r.mission_id); }
     catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
-  const loc = useLocation();
   const [cursor] = useState(() => !!window.matchMedia?.('(pointer: fine)').matches);
-  return <C.Provider value={{state, runId, setRunId, mission, events, start, busy, err, setErr}}>
+  return <C.Provider value={{state, runId, setRunId: selectRun, mission, workerRun, events, start, busy, err, setErr}}>
     <div className={`mc ${cursor ? 'has-cursor' : ''}`}>
       {cursor && <Cursor/>}
-      <div className="topbar">
+    <div className="topbar">
         <Link to="/mission" className="brandmark"><span className="glyph"/><span>Northbound<span className="faint"> / cash agent</span></span></Link>
         <LayoutGroup><div className="tabs">
-          {[['/mission', 'Mission'], ['/mission/simulation', 'Simulation'], ['/mission/fixes', 'Fix lab'], ['/mission/audit', 'Audit'], ['/', 'Ledger']].map(([to, l]) => {
+          {[['/mission', 'Mission'], ['/mission/simulation', 'Simulation'], ['/mission/fixes', 'Fix lab'], ['/mission/audit', 'Audit'], ['/', 'Cash overview'], ['/workflow', 'Control Center']].map(([to, l]) => {
             const on = to === '/' ? false : (to === '/mission' ? loc.pathname === '/mission' : loc.pathname.startsWith(to));
-            return <NavLink key={to} to={to} end className={`tab ${on ? 'on' : ''}`}>
+            return <NavLink key={to} to={to.startsWith('/mission') ? `${to}${loc.search}` : to} end className={`tab ${on ? 'on' : ''}`}>
               {on && <motion.span layoutId="pill" className="pill" transition={{type: 'spring', stiffness: 400, damping: 32}}/>}{l}</NavLink>;
           })}
         </div></LayoutGroup>
@@ -84,10 +114,16 @@ function Shell({onBadKey}: {onBadKey: () => void}) {
         <KillSwitch on={!!state?.kill_switch?.on}/>
         </div>
       </div>
+      {eventError && <div className="page" role="alert">Live updates could not load. {eventError}</div>}
+      {replayError && <div className="page" role="alert">The saved timeline could not load. {replayError}</div>}
       <AnimatePresence mode="wait">
         <motion.div key={loc.pathname} initial={{opacity: 0, y: 10}} animate={{opacity: 1, y: 0}} exit={{opacity: 0, y: -6}} transition={{duration: .35}}>
           <Routes>
-            <Route path="/" element={<Control/>}/>
+            <Route path="/" element={workerRun ? <WorkflowLiveRun run={workerRun} events={events} replaying={replaying}/>
+              : eventId ? <div className="page"><div className="pane">
+                {workflowError || (workflow ? 'This change is outside the recent activity list.' : 'Looking for this change in the live queue…')}
+              </div></div>
+              : <Control/>}/>
             <Route path="/simulation" element={<Simulation/>}/>
             <Route path="/fixes" element={<FixLab/>}/>
             <Route path="/audit" element={<Audit/>}/>
@@ -116,9 +152,9 @@ function KillSwitch({on: polled}: {on: boolean}) {
 }
 
 function Dock() {
-  const {state, start, busy, err, setErr} = useM();
-  const [pace, setPace] = useState(0.6);
-  const running = !!state?.running;
+  const {state, workerRun, start, busy, err, setErr} = useM();
+  const [pace, setPace] = useState(0);
+  const running = !!state?.running || ['processing', 'pending'].includes(workerRun?.job?.status || '');
   const demo = !!state?.demo_controls;
   const killed = !!state?.kill_switch?.on;
   const dis = (x: boolean) => {
@@ -128,18 +164,19 @@ function Dock() {
   };
   const reset = async () => { try { await api('reset', {method: 'POST'}); } catch (e: any) { setErr(e.message); } };
   return <div className="dock">
-    <button className="btn primary" {...dis(!demo)} onClick={() => start({scenario: 'demo', pace})}><Play size={14}/>Run the demo</button>
-    <button className="btn" {...dis(!demo)} onClick={() => start({scenario: 'demo3', pace})}><Zap size={14}/>Hard case</button>
-    <button className="btn" {...dis(!demo)} onClick={() => start({random_n: 3, seed: Math.floor(Math.random() * 1000), pace})}><Dices size={14}/>3 random problems</button>
+    {demo ? <>
+      <button className="btn primary" {...dis(false)} onClick={() => start({scenario: 'demo', pace})}><Play size={14}/>Run the demo</button>
+      <button className="btn" {...dis(false)} onClick={() => start({scenario: 'demo3', pace})}><Zap size={14}/>Hard case</button>
+      <button className="btn" {...dis(false)} onClick={() => start({random_n: 3, seed: Math.floor(Math.random() * 1000), pace})}><Dices size={14}/>3 random problems</button>
+    </> : <Link className="btn primary" to="/workflow#add-issue"><Play size={14}/>Start email demo</Link>}
     <button className="btn" {...dis(false)} onClick={() => start({inject: false, pace})}><Activity size={14}/>Daily check</button>
     <span className="sep"/>
     <label className="row mono faint" style={{gap: 8}} data-hover>pace
       <input type="range" min={0} max={2} step={0.2} value={pace} onChange={e => setPace(Number(e.target.value))} aria-label="Pause between steps" style={{width: 80, margin: 0, '--fill': `${pace / 2 * 100}%`} as any}/>
       <span style={{width: 26}}>{pace.toFixed(1)}s</span></label>
-    <button className="btn" {...dis(!demo)} {...(!demo || busy || running ? {} : {title: 'Clear agent memory and injected problems'})} onClick={reset}><RotateCcw size={14}/>Reset</button>
+    {demo && <button className="btn" {...dis(false)} title="Clear agent memory and injected problems" onClick={reset}><RotateCcw size={14}/>Reset</button>}
     {running && <span className="chip lime"><span className="dot"/>running</span>}
     {err && <span className="chip ember" onClick={() => setErr('')}>{err}</span>}
-    {state && !demo && <span className="chip faint">demo controls off (DEMO_CONTROLS=1)</span>}
   </div>;
 }
 
@@ -182,6 +219,47 @@ function SeedInjection() {
   </section>;
 }
 
+function WorkflowLiveRun({run, events, replaying}: {run: WorkerRun; events: Ev[]; replaying: boolean}) {
+  const {job, forecast, extraction} = run;
+  const reminders = (run.actions || []).filter(action => action.automatic);
+  const captured = reminders.filter(action => action.status === 'captured_mailpit').length;
+  const active = job?.status === 'processing';
+  const phase = phaseOf(events);
+  const baseline = [...events].reverse().find(event => event.step === 'mission.forecast')?.details;
+  const risk = forecast?.risk ?? baseline?.risk_91d;
+  const limit = forecast?.risk_limit ?? baseline?.threshold;
+  const status = job?.last_error ? 'Forecast needs attention'
+    : active ? (events.length && phase.key !== 'done' ? phase.label : 'Forecast running')
+    : job?.status === 'pending' ? 'Queued for forecast' : job?.status === 'done' ? 'Forecast saved'
+    : extraction?.error_code ? 'Email needs attention' : extraction?.status === 'irrelevant' ? 'No forecast needed'
+    : extraction?.classification ? 'Email classified' : 'Waiting for the worker to read this email';
+  return <div className="page grid3">
+    <div className="stack"><section className="pane glow">
+      <span className="eyebrow">91-day outlook</span>
+      {typeof risk === 'number' ? <div style={{marginTop: 14}}><RiskDial risk={risk} threshold={limit ?? .1} after={forecast?.plan_risk ?? null}/></div>
+        : <p className="muted">The forecast appears here when the worker has run the simulation.</p>}
+      <Link className="chip cyan" to={`/mission/simulation?event=${encodeURIComponent(run.message_id)}`}>See 3D futures →</Link>
+      <Link className="chip cyan" to="/#risk-calendar">Open cash forecast →</Link>
+    </section></div>
+    <section className="pane">
+      <span className="eyebrow">{replaying ? 'Saved run replay' : active ? 'Live run' : 'Workflow change'}</span>
+      <h2 style={{fontSize: 22, margin: '4px 0 8px'}}>{run.subject}</h2>
+      <p role="status" className="muted">{status}</p>
+      {extraction?.classification && <p className="muted">Payment evidence · {String(extraction.classification).replace(/_/g, ' ')}</p>}
+      {job?.status === 'done' && !events.length && <p className="muted">Loading the saved investigation…</p>}
+      {events.length > 0 && <Follow count={events.length}><Timeline events={events}/></Follow>}
+    </section>
+    <div className="stack"><section className="pane glow">
+      <span className="eyebrow">Agent status</span>
+      <AgentCore phase={active ? phase.key : job?.status === 'done' ? 'done' : 'idle'}/>
+      <dl className="kv">{!replaying && <><dt>Model turns</dt><dd>{events.filter(event => event.step === 'agent.thinking').length}</dd></>}
+        <dt>Tool calls</dt><dd>{events.filter(event => event.step === 'agent.tool_call').length}</dd></dl>
+      {reminders.length > 0 && <p className="muted">Automatic reminders · {captured} of {reminders.length} captured in Mailpit</p>}
+      <Link to={`/workflow?event=${encodeURIComponent(run.message_id)}`} className="chip cyan">Open this change in Control Center →</Link>
+    </section></div>
+  </div>;
+}
+
 function Control() {
   const {state, mission, events} = useM();
   const ph = phaseOf(events, mission?.status);
@@ -197,7 +275,7 @@ function Control() {
   return <div className="page grid3">
     {/* left: vitals */}
     <div className="stack">
-      <SeedInjection/>
+      {state?.demo_controls && <SeedInjection/>}
       <div className="pane glow">
         <div className="between"><span className="eyebrow">91-day outlook</span>
           <span className={`chip ${mission?.status === 'resolved' || mission?.status === 'monitor' ? 'lime' : ['unresolved', 'killed', 'failed'].includes(mission?.status) || f?.needs_action ? 'ember' : mission?.status === 'incomplete' ? 'amber' : ''}`}>
@@ -233,7 +311,8 @@ function Control() {
       </motion.div>}
       <div className="pane">
         <div className="between" style={{marginBottom: 4}}>
-          <div><span className="eyebrow">Live run</span><h2 style={{fontSize: 22, marginTop: 4}}>What the agent is doing</h2></div>
+          <div><span className="eyebrow">{mission?.status === 'running' ? 'Live run' : mission ? 'Run replay' : 'Agent idle'}</span>
+            <h2 style={{fontSize: 22, marginTop: 4}}>Agent timeline</h2></div>
           <span className="mono faint">{mission?.id || ''}</span></div>
         <Follow count={events.length}><Timeline events={events}/></Follow>
       </div>
@@ -294,12 +373,21 @@ function Follow({count, children}: {count: number; children: React.ReactNode}) {
 }
 
 /* ---------------------------------------------------------------- Simulation */
+const hasSimulation = (value: {forecast: Mission | null}) => Boolean(value.forecast);
+
 function Simulation() {
-  const {mission} = useM();
+  const {mission, workerRun} = useM();
+  const {search} = useLocation();
+  const event = workerRun?.message_id || new URLSearchParams(search).get('event');
   const [view, setView] = useState<'before' | 'after'>('before');
-  const f = mission?.forecast, a = mission?.after;
-  useEffect(() => { setView(a ? 'after' : 'before'); }, [mission?.id, !!a]);  // not [a]: polling hands back a new object every few seconds
-  if (!f) return <div className="page"><div className="empty">Run the agent to see its simulated futures.</div></div>;
+  const path = event ? `workflow-simulation?event_id=${encodeURIComponent(event)}` : mission?.forecast ? null : 'workflow-simulation';
+  const {data, error} = usePoll<{forecast: Mission | null}>(path, 2200, [], hasSimulation);
+  const f = event ? data?.forecast : mission?.forecast || data?.forecast;
+  const a = event ? null : mission?.after;
+  useEffect(() => { setView(a ? 'after' : 'before'); }, [mission?.id, event, !!a]);
+  if (!f) return <div className="page"><div className="empty">{error || (workerRun?.job?.status === 'done'
+    ? 'This saved run predates the worker’s 3D path capture. Use Daily check to generate a fresh simulation.'
+    : 'The 3D futures appear when the cash simulation finishes.')} <Link to="/workflow">Open Control Center</Link></div></div>;
   const shown = view === 'after' && a ? a : f;
   const maxP = Math.max(...shown.daily.map((d: any) => d.p_shortfall), shown.risk_threshold);
   return <div className="page stack">
@@ -311,7 +399,7 @@ function Simulation() {
         <div className="tabs">{(['before', 'after'] as const).map(v => <button key={v} className={`tab ${(view === v && (v === 'before' || a)) || (v === 'before' && !a) ? 'on' : ''}`} disabled={v === 'after' && !a}
           title={v === 'after' && !a ? 'Available once a run ends with a plan' : undefined}
           onClick={() => setView(v)}>{((view === v && (v === 'before' || a)) || (v === 'before' && !a)) && <motion.span layoutId="sv" className="pill"/>}{v === 'before' ? 'Before' : 'With the plan'}</button>)}</div>
-        {!a && <span className="mono faint" style={{fontSize: 11}}>{mission?.status === 'running' ? 'plan view unlocks when the agent picks a plan' : 'no plan from the last run · press Run the demo'}</span>}
+        {!a && <span className="mono faint" style={{fontSize: 11}}>Showing the forecast for this run</span>}
       </div>
     </div>
     <div className="pane glow" style={{padding: 0}}>
@@ -358,7 +446,9 @@ function FixLab() {
   if (!tests.length) return <div className="page"><div className="empty">When the agent investigates, every fix it simulates lands here — ranked on the same 5,000 futures.</div></div>;
   const max = Math.max(...tests.map((t: any) => t.p_before || 0));
   const chosen = mission?.plan?.risk_after;
-  const isWin = (t: any) => chosen != null && Math.abs(t.p_after - chosen) < 1e-6 && t.meets_target;
+  const chosenTest = [...events].reverse().find(event => event.step === 'mission.plan')?.details.test_id;
+  const isWin = (t: any) => chosenTest != null ? t.test_id === chosenTest
+    : chosen != null && Math.abs(t.p_after - chosen) < 1e-6 && t.meets_target;
   const sorted = [...tests].sort((x: any, y: any) => (Number(isWin(y)) - Number(isWin(x))) || (x.p_after - y.p_after) || ((x.cost || 0) - (y.cost || 0)));
   return <div className="page stack">
     <div><span className="eyebrow">Fix lab · {tests.length} plans simulated by the agent</span>

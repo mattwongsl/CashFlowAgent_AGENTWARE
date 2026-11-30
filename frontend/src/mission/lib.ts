@@ -20,41 +20,45 @@ export async function api<T = any>(path: string, opts: {method?: string; body?: 
 }
 
 /** Poll a JSON endpoint. */
-export function usePoll<T>(path: string | null, ms: number, deps: unknown[] = []) {
+export function usePoll<T>(path: string | null, ms: number, deps: unknown[] = [], stopWhen?: (value: T) => boolean) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!path) { setData(null); return; }
     let alive = true;
+    let finished = false;
     let t: number;
-    const tick = () => api<T>(path).then(d => { if (alive) { setData(d); setError(''); } })
+    const tick = () => api<T>(path).then(d => { if (alive) { setData(d); setError(''); finished = !!stopWhen?.(d); } })
       .catch(e => { if (alive) setError(e.message); })
-      .finally(() => { if (alive) t = window.setTimeout(tick, ms); });
+      .finally(() => { if (alive && !finished) t = window.setTimeout(tick, ms); });
     tick();
     return () => { alive = false; clearTimeout(t); };
-  }, [path, ms, ...deps]);
+  }, [path, ms, stopWhen, ...deps]);
   return {data, error};
 }
 
 /** Live event stream for one run (polls /events with after_id; append-only). */
 export function useRunEvents(runId: string | null, ms = 450) {
   const [events, setEvents] = useState<Ev[]>([]);
+  const [error, setError] = useState('');
   const last = useRef(0);
   useEffect(() => {
-    setEvents([]); last.current = 0;
+    setEvents([]); setError(''); last.current = 0;
     if (!runId) return;
     let alive = true;
     let t: number;
     const tick = () => api<{items: Ev[]}>(`events?run_id=${encodeURIComponent(runId)}&after_id=${last.current}`)
       .then(d => {
-        if (!alive || !d.items.length) return;
+        if (!alive) return;
+        setError('');
+        if (!d.items.length) return;
         last.current = d.items[d.items.length - 1].id;
         setEvents(prev => [...prev, ...d.items]);
-      }).catch(() => {}).finally(() => { if (alive) t = window.setTimeout(tick, ms); });
+      }).catch(e => { if (alive) setError(e.message); }).finally(() => { if (alive) t = window.setTimeout(tick, ms); });
     tick();
     return () => { alive = false; clearTimeout(t); };
   }, [runId, ms]);
-  return events;
+  return {events, error};
 }
 
 export const money = (v: unknown, compact = false) => typeof v === 'number'
@@ -99,11 +103,11 @@ export function phaseOf(events: Ev[], status?: string): {key: string; label: str
 /** Every fix the agent simulated, rebuilt from the live event stream (fills in while the run is going). */
 export function testsFrom(events: Ev[]): any[] {
   const calls = events.filter(e => e.step === 'agent.tool_call' && e.details.tool === 'test_fixes');
-  const results = events.filter(e => e.step === 'agent.tool_result' && ['test_fixes', 'test_plans'].includes(e.details.tool));
+  const results = events.filter(e => e.step === 'agent.tool_result' && ['test_fixes', 'test_plans', 'test_free_shortlist'].includes(e.details.tool));
   let fixes = 0;
   return results.flatMap(e => {
     const d = e.details;
-    if (d.tool === 'test_plans') return d.tests || [];
+    if (d.tool === 'test_plans' || d.tool === 'test_free_shortlist') return d.tests || [];
     const call = calls[fixes++];
     if (d.test) return [d.test.error ? {...d.test, arguments: d.test.arguments ?? call?.details.arguments} : d.test];
     const r = parseJSON(d.output);

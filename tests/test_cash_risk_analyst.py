@@ -306,3 +306,46 @@ class CashRiskAnalystTest(unittest.TestCase):
         self.assertEqual(result["forecast"]["trigger"], "daily")
         self.assertEqual(result["trace"], [])
         self.assertEqual(result["usage"]["total_tokens"], 0)
+
+    def test_above_limit_bill_verification_saves_risk_without_a_new_recommendation(self):
+        snapshot = make_snapshot(balance={"date": d(0), "balance": -1000000.0})
+        stored = {}
+
+        def respond(_):
+            self.fail("A bill verification called the model before its approved plan finished")
+
+        def save(report):
+            stored[report["case_key"]] = report
+            return report
+
+        with (patch.object(analyst.db, "get_cash_risk_case", side_effect=stored.get),
+              patch.object(analyst.db, "save_cash_risk_case", side_effect=save) as publish):
+            params = dict(event_id="bill-action:17", snapshot=snapshot, signals=[], follow_up_plan_id="approved-plan")
+            result = analyst.run_case(AS_OF, "bill", respond, **params)
+            repeat = analyst.run_case(AS_OF, "bill", respond, **params)
+        self.assertEqual(result, repeat)
+        self.assertEqual(result["status"], "act")
+        self.assertEqual(result["follow_up_plan_id"], "approved-plan")
+        self.assertNotIn("recommendation", result)
+        self.assertEqual(result["usage"]["total_tokens"], 0)
+        publish.assert_called_once()
+
+    def test_worker_publishes_the_actual_tool_sequence_under_its_event_id(self):
+        snapshot = payroll_snapshot()
+        snapshot['balance']['balance'] = -1000000.0
+        replies = [{'output': [{'type': 'function_call', 'call_id': 'c1', 'name': 'inspect_record',
+                    'arguments': json.dumps({'record_type': 'invoice', 'record_id': 101})}]}, {'output': []}]
+        with (patch.object(analyst, 'load_snapshot', return_value=snapshot),
+              patch.object(analyst.db, 'get_payment_signals', return_value=[]),
+              patch.object(analyst.db, 'get_payment_review_emails', return_value=[]),
+              patch.object(analyst.db, 'get_agent_control', return_value={}),
+              patch.object(analyst.db, 'get_cash_risk_case', return_value=None),
+              patch.object(analyst.db, 'save_cash_risk_case', side_effect=lambda report: report),
+              patch.object(analyst, 'request_adaption', side_effect=replies),
+              patch('app.audit.audit') as audit):
+            report = analyst.run_configured_case(AS_OF, 'email', event_id='mailpit:live')
+        stream = [call for call in audit.call_args_list if call.kwargs.get('run_id') == 'mailpit:live']
+        self.assertEqual([call.args[0] for call in stream], ['mission.simulating', 'mission.forecast', 'workflow.simulation', 'agent.thinking',
+                          'agent.tool_call', 'agent.tool_result', 'agent.thinking', 'mission.incomplete', 'mission.done'])
+        self.assertEqual(len(stream[2].kwargs['forecast']['paths'][0]), 91)
+        self.assertEqual(stream[4].kwargs['tool'], report['trace'][0]['tool'])

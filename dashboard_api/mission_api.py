@@ -6,12 +6,17 @@ also need DEMO_CONTROLS=1 in the server environment, so they can't be used on a 
 import hmac
 import json
 import os
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app import control, db, mission
+from .access import check_origin
+from .repository import mailpit_demo
 
 router = APIRouter(prefix="/api/mission")
 
@@ -32,7 +37,7 @@ class RunRequest(BaseModel):
     random_n: int | None = None          # random problems
     seed: int = 7
     inject: bool = True
-    pace: float = 0.6
+    pace: float = 0.0
     risk_limit: float = 0.10
 
 
@@ -54,9 +59,7 @@ def injection_types():
 @router.post("/inject", dependencies=[Depends(auth), Depends(demo_only)])
 def inject(req: InjectionRequest, request: Request):
     """Add selected seed incidents without running the self-cleaning demo mission."""
-    origins = [x.strip() for x in os.getenv('DASHBOARD_CORS_ORIGINS', 'http://localhost:5173').split(',') if x.strip()]
-    if request.headers.get('origin') and request.headers['origin'] not in origins:
-        raise HTTPException(403, 'Origin is not allowed')
+    check_origin(request)
     from seed import incidents
     if not req.kinds or len(req.kinds) > len(incidents.BUILDERS) or len(set(req.kinds)) != len(req.kinds):
         raise HTTPException(422, 'Choose one or more distinct incident types')
@@ -112,9 +115,98 @@ def get_run(mission_id: str):
     return json.loads(json.dumps(m, default=str))
 
 
+@router.get("/workflow", dependencies=[Depends(auth)])
+def live_workflow():
+    today = datetime.now(ZoneInfo("America/Toronto")).date()
+    return mailpit_demo(today, include_ledger=True)
+
+
+@router.get("/workflow-simulation", dependencies=[Depends(auth)])
+def workflow_simulation(event_id: str | None = None):
+    runs = db.client().table('event_log').select('details').eq('step', 'workflow.simulation')
+    if event_id:
+        runs = runs.eq('details->>run_id', event_id)
+    rows = runs.order('id', desc=True).limit(1).execute().data or []
+    if rows:
+        return {'forecast': rows[0]['details']['forecast']}
+    today = datetime.now(ZoneInfo('America/Toronto')).date()
+    latest = db.get_latest_cash_risk_case(today) or {}
+    case_key = latest.get('case_key')
+    forecast = (_verified_simulation_replay(case_key) if case_key and (not event_id or latest.get('event_id') == event_id)
+                else None)
+    return {'forecast': forecast}
+
+
+@router.get("/workflow-replay", dependencies=[Depends(auth)])
+def workflow_replay(event_id: str):
+    rows = (db.client().table('event_log').select('ts,details').eq('step', 'cash_risk_analyst')
+            .eq('details->>event_id', event_id).order('id', desc=True).limit(1).execute().data or [])
+    if not rows:
+        return {'event_id': event_id, 'items': []}
+    return {'event_id': event_id, 'items': _saved_workflow_events(rows[0]['details'], rows[0]['ts'])}
+
+
+def _saved_workflow_events(report, saved_at):
+    items = []
+
+    def add(step, **details):
+        items.append({'id': len(items) + 1, 'ts': saved_at, 'step': step, 'details': details})
+
+    baseline = report.get('baseline') or {}
+    add('mission.forecast', risk_91d=baseline.get('risk_91d'), threshold=baseline.get('action_threshold'),
+        needs_action=report.get('status') == 'act', gaps=baseline.get('gaps') or [])
+    for entry in report.get('trace') or []:
+        name, args, result = entry.get('tool'), entry.get('arguments'), entry.get('result') or {}
+        if not name:
+            continue
+        add('agent.tool_call', tool=name, arguments=args, automatic=entry.get('automatic', False))
+        tests = mission._test_summaries(name, result, args)
+        extra = {'test': tests[0]} if name == 'test_fixes' and tests else {'tests': tests} if tests else {}
+        if result.get('error'):
+            extra['output'] = json.dumps({'error': result['error']})
+        add('agent.tool_result', tool=name, **extra)
+    plan = report.get('recommendation') or {}
+    if plan:
+        test = plan.get('test') or {}
+        add('mission.plan', status=plan.get('status'), rationale=plan.get('rationale'), follow_up=plan.get('follow_up'),
+            test_id=test.get('test_id'),
+            risk_before=baseline.get('risk_91d'), risk_after=test.get('p_shortfall_91d_after'),
+            expected_cost=test.get('comparison_cost'), tests_run=sum(item['step'] == 'agent.tool_result' and
+                bool(item['details'].get('test') or item['details'].get('tests')) for item in items))
+    elif report.get('status') == 'monitor':
+        add('mission.monitor', reason='Risk is within the owner’s limit. The forecast has been saved.')
+    elif report.get('investigation_status'):
+        add('mission.incomplete', summary=report.get('summary'))
+    return items
+
+
+@lru_cache(maxsize=8)
+def _verified_simulation_replay(case_key):
+    """Replay a worker forecast only when the available inputs reproduce its recorded daily results."""
+    from datetime import date
+    from forecast.api import run_forecast, forecast_record
+    from forecast.config import DEFAULT
+    from forecast.inputs import build_inputs
+
+    report = db.get_cash_risk_case(case_key) or {}
+    details = (report.get('forecast') or {}).get('details') or {}
+    saved_daily = details.get('daily') or []
+    threshold = details.get('risk_threshold')
+    if not saved_daily or threshold is None:
+        return None
+    day = date.fromisoformat(details['as_of'])
+    inputs = build_inputs(day, config=DEFAULT.replace(risk_threshold=threshold, shortfall_target=threshold),
+                          signals=db.get_payment_signals(day, statuses=('validated',)))
+    result, paths, _ = run_forecast(inputs=inputs, seed=report.get('seed', 42), return_sim=True)
+    if forecast_record(result)['details']['daily'] == saved_daily and result.p_shortfall_91d == details.get('p_shortfall_91d'):
+        return mission._forecast_artifact(result, paths)
+    return None
+
+
 @router.get("/events", dependencies=[Depends(auth)])
 def events(after_id: int = Query(0, ge=0), run_id: str | None = None, limit: int = Query(300, ge=1, le=1000)):
-    q = db.client().table("event_log").select("id, ts, step, details").gt("id", after_id).order("id").limit(limit)
+    q = (db.client().table("event_log").select("id, ts, step, details").neq('step','workflow.simulation')
+         .gt("id", after_id).order("id").limit(limit))
     if run_id:
         q = q.eq("details->>run_id", run_id)
     return {"items": q.execute().data or []}

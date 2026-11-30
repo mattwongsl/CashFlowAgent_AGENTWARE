@@ -145,6 +145,15 @@ class SignalTests(unittest.TestCase):
         sim = simulate(inp, 500, 1)
         self.assertTrue((sim.invoice_days["inv:102"] == 2).all())
 
+    def test_missed_payment_evidence_does_not_carry_forward_as_fresh_cash(self):
+        inp = inputs(signals=[
+            {"type": "promise", "invoice_number": "NB-102", "promised_date": d(-1), "created_at": d(-3)},
+            {"type": "remittance", "invoice_number": "NB-103", "promised_date": d(-1), "created_at": d(-1)},
+        ])
+        self.assertEqual(inp.signals_applied, [])
+        self.assertIsNone(inp.invoice(103).forced_day)
+        self.assertTrue(any("promised date passed" in msg for msg in inp.warnings))
+
     def test_stated_terms_move_the_due_date(self):
         inp = inputs(signals=[{"type": "terms", "customer_id": 3, "terms_days": 75, "created_at": d(0)}])
         self.assertEqual(inp.invoice(103).due_day, -5 + 75)

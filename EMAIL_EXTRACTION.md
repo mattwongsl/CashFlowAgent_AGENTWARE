@@ -82,8 +82,8 @@ resolved from the received timestamp in Toronto. Ambiguous relative dates and
 unknown customer addresses yield unverified observations. Delay and extension signals with a
 supported date may be saved; payment claims with unsupported amount fields
 are stored as unverified observations; remittance amounts remain in the raw extraction because the signal table has no general amount column. A sender-address match does not authenticate the sender.
-No email marks an invoice paid. Promises do not guarantee payment. Forecast
-notification, review UI, and automatic forecast reruns are not implemented.
+No email marks an invoice paid. Promises do not guarantee payment. The watch
+worker can queue and run a new forecast after processing relevant messages.
 
 `tests/schema_smoke.sql` is intended only for a disposable local PostgreSQL
 database; it runs inside a transaction and rolls back its test data.
@@ -91,15 +91,14 @@ database; it runs inside a transaction and rolls back its test data.
 ## Local Mailpit
 
 Start `mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025` and open
-http://localhost:8025. Start `python -m scripts.watch_mailpit` in another
-terminal; it polls and processes Mailpit messages while running, without
-processing the seeded backlog. DeepSeek usage may incur charges.
+http://localhost:8025. Start `python -m scripts.watch_email_forecasts --inbox mailpit`
+in another terminal to process incoming messages, forecast changes and capture approved
+outgoing messages locally. It leaves the seeded inbox backlog alone. DeepSeek usage may incur charges.
 
 For a test message, use `python -m scripts.simulate_incoming_email --as-of
 YYYY-MM-DD --invoice NB-12345 --scenario promise`, substituting the current
 bank snapshot date and an open invoice number. `delay` and `dispute` are also
 available. This generator does not reconstruct historical accounting state.
-Mailpit import uses actual receipt time, not simulated message time. Outbound
-reminder delivery and forecast notification are not implemented. The importer
+Mailpit import uses actual receipt time, not simulated message time. The importer
 uses Mailpit message IDs for deduplication and sender/recipient addresses for
 direction; this heuristic does not authenticate senders.

@@ -25,6 +25,7 @@ export interface AnalystReport {
     rationale: string;
     test: Row | null;
     follow_up?: string;
+    requires_supplier_agreement?: boolean;
     longer_term_drivers?: {
       receivable_concentration: {
         customer_id: number; customer: string | null; share_of_open_receivables: number;
@@ -38,6 +39,7 @@ export interface AnalystCaseResult {
   as_of: string;
   report: AnalystReport | null;
   plan_state: {decision: string | null; decided_at: string | null;
+    demo_auto_accept_overdraft?: boolean;
                terms?: Row[]; requires_client_approval?: boolean;
                actions: {id: number; status: string; type: string; target_id: number | null}[]} | null;
 }

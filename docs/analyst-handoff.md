@@ -196,6 +196,43 @@ the authenticated application your executor uses.
 | `split_supplier_payment` | Agree to the exact dated amounts and fee. After supplier confirmation and any client approval, use `app.db.confirm_bill_payment_schedule` with the plan ID. Use `app.db.allocate_bill_payment` as matched bank transactions arrive. |
 | `overdraft`, `invoice_finance` | Obtain client approval, then confirm available funds, rates, fixed fees, and dates with the lender. Only record a draw or advance when it is arranged. |
 
+### Follow-up and schedule changes
+
+Apply the updated schema once with `python -m db.apply_schema`. This migration
+uses the existing action and payment schedule tables. In **Agent actions**,
+approve the exact bundle and choose **Preview schedule change**. The preview uses
+the current ledger and shows the risk with that change applied. For supplier
+extensions and splits, copy the request draft and record the supplier's written
+confirmation to the exact amounts, dates and fee before applying. Extensions use
+zero additional fee. For a counteroffer, test and approve the revised terms first.
+
+Run `python -m scripts.watch_email_forecasts --inbox gmail --daily` after
+`python -m scripts.connect_gmail --inbox`. **Payment follow-up** shows the latest
+validated reply and the remaining bank-verified balance for each sent reminder or
+offer. A missed due or promised date, a relevant reply, or a posted cash receipt
+can queue a new forecast. Mailpit works for inbox testing with `--inbox mailpit`.
+
+Upload a reconciled CSV under **Payment follow-up**, or use the CLI below.
+Import CAD statement transactions with positive receipts and negative debits.
+Keep `external_id` stable across exports, and use the same `--source` each time.
+The closing balance must equal the last recorded balance plus the new rows.
+Supply a verified `invoice_number` when possible. If it is omitted, a single
+known Northbound invoice number in the description can link the receipt. Other
+transactions update cash without a match. Example for a bank account with a
+previous balance of CAD 1,000.00.
+
+```csv
+external_id,booked_on,amount,description,invoice_number
+bank-001,2026-11-30,40.00,Partial payment for NB-24051,NB-24051
+```
+
+```bash
+python -m scripts.import_bank_statement statement.csv --source operating-cad --as-of 2026-11-30 --closing-balance 1040.00
+```
+
+The bank connector takes booked statement rows. A live banking or Xero feed
+can submit them through the same import function once connected.
+
 Customer and supplier what-if results are conditional. Plans are compared on
 common random draws over all 91 days. The default risk result leaves unconfirmed
 customer behavior and supplier terms at their baseline. The overdraft cost

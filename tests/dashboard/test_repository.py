@@ -83,3 +83,13 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual((result['receivables'],result['payables']),(20,12))
         self.assertEqual(result['invoices'][0]['status'],'overdue')
         db.get_bank_transactions.assert_called_once_with(as_of=date(2026,1,2))
+
+    def test_overview_keeps_each_comparison_and_marks_the_selected_one(self):
+        individual = {'test_id': 1, 'actions': [], 'p_shortfall_91d_after': .14}
+        chosen = {'test_id': 2, 'actions': [], 'p_shortfall_91d_after': .09,
+                  'prerequisite_tests': [individual], 'daily_shortfall': [.04, .07], 'after_gaps': []}
+        report = {'trace': [{'tool': 'test_plans', 'result': {'plans': [chosen, individual]}}],
+                  'recommendation': {'test': {'test_id': 2}}}
+        result = repository._overview_plans(report)
+        self.assertEqual([(row['test_id'], row['recommended']) for row in result], [(2, True), (1, False)])
+        self.assertEqual(result[0]['daily_shortfall'], [.04, .07])

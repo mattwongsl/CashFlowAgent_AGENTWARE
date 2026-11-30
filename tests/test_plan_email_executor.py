@@ -36,6 +36,61 @@ class PlanEmailExecutorTests(unittest.TestCase):
         executor.execute(4)
         db.complete_plan_email.assert_called_once()
 
+    @patch('app.plan_email_executor.smtplib.SMTP')
+    @patch('app.plan_email_executor.guardrails.authorize')
+    @patch('app.plan_email_executor.gmail_sender')
+    @patch('app.plan_email_executor.control.check')
+    @patch('app.plan_email_executor._open_invoice')
+    @patch('app.plan_email_executor.db')
+    def test_mailpit_captures_approved_plan_without_google_oauth(self, db, invoice, check, gmail, policy, smtp):
+        db.get_action.return_value = self.action
+        db.get_action_plan.return_value = self.plan
+        db.get_customer.return_value = {'ap_email': 'ap@example.com'}
+        db.get_recent_actions.return_value = []
+        invoice.return_value = self.invoice
+        db.claim_plan_email.return_value = True
+        db.complete_plan_email.return_value = True
+        policy.return_value.allowed = True
+
+        def submit(message):
+            self.assertEqual(db.claim_plan_email.call_args.kwargs['transport'], 'mailpit')
+            self.assertEqual(message['To'], 'ap@example.com')
+            self.assertIn(self.deadline, message.get_content())
+            return {}
+
+        captured = smtp.return_value.__enter__.return_value
+        captured.send_message.side_effect = submit
+        message_id = executor.execute(4, transport='mailpit')
+        smtp.assert_called_once_with('127.0.0.1', 1025, timeout=10)
+        captured.send_message.assert_called_once()
+        gmail.authorized_sender.assert_not_called()
+        gmail.send.assert_not_called()
+        db.complete_plan_email.assert_called_once_with(4, message_id, None)
+
+    @patch('app.plan_email_executor.smtplib.SMTP')
+    @patch('app.plan_email_executor.guardrails.authorize')
+    @patch('app.plan_email_executor.control.check')
+    @patch('app.plan_email_executor._open_invoice')
+    @patch('app.plan_email_executor.db')
+    def test_automatic_demo_reminder_needs_no_client_decision_and_is_mailpit_only(self, db, invoice, check, policy, smtp):
+        plan_id = 'plan:mailpit-reminders'
+        db.get_action.return_value = {**self.action, 'plan_id': plan_id, 'cost': 0,
+                                      'details': {**self.term, 'plan_id': plan_id}}
+        db.get_action_plan.return_value = {'terms': [self.term], 'requires_client_approval': False,
+                                           'action_plan_decisions': []}
+        db.get_customer.return_value = {'ap_email': 'ap@example.com'}
+        db.get_recent_actions.return_value = []
+        db.claim_plan_email.return_value = True
+        db.complete_plan_email.return_value = True
+        invoice.return_value = self.invoice
+        policy.return_value.allowed = True
+        smtp.return_value.__enter__.return_value.send_message.return_value = {}
+        with self.assertRaises(ValueError):
+            executor.execute(4, transport='gmail')
+        db.claim_plan_email.assert_not_called()
+        executor.execute(4, transport='mailpit')
+        db.complete_plan_email.assert_called_once()
+
     @patch('app.plan_email_executor.control.check')
     @patch('app.plan_email_executor.db')
     def test_rejected_or_changed_terms_never_send(self, db, check):

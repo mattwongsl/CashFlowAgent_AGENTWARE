@@ -45,7 +45,7 @@ Reseed on the day you demo (`python -m seed.seed --reset`): the business date is
 | **Audit** | Replay any run event by event, the guardrail decisions, the Trap Pack summary and all past runs. |
 | **Ledger** | The existing read-only dashboard. |
 
-The dock at the bottom starts runs: **Run the demo** (late payment + press breakdown + tax reassessment, fixable without the bank), **Hard case** (bigger problems: the honest answer is "talk to the bank"), **3 random problems**, and **Daily check** (no injection). The pace slider adds a pause between steps so the video can be followed. **Reset** removes injected problems and agent output (`db.reset.agent_only_reset`). The **kill switch** in the top bar stops a run between steps and cancels in-flight model calls.
+The dock at the bottom starts runs: **Run the demo** (late payment + press breakdown + tax reassessment, fixable without the bank), **Hard case** (bigger problems: the honest answer is "talk to the bank"), **3 random problems**, and **Daily check** (no injection). The default pace is zero. Use the slider to add a pause between steps for a recording. **Reset** removes injected problems and agent output (`db.reset.agent_only_reset`). The **kill switch** in the top bar stops a run between steps and cancels in-flight model calls.
 
 Every demo run removes its own injected problems when it ends, whether it was resolved, killed or failed (the timeline shows "Books restored"), so the shared database is never left with fake problems in it. The mission record and the audit trail keep the full story.
 
@@ -77,4 +77,11 @@ All endpoints need `Authorization: Bearer $DASHBOARD_API_TOKEN`. Buttons that ch
 
 ## Model usage
 
-The agent resends its history every turn, so a long investigation can hit the provider's tokens-per-minute limit. The mission waits and retries (shown on screen as "Waiting"), and before each call it shortens older fix-test results to their numbers (risk, cost, shortfall, test id) and a short list of remaining gaps. The newest results are always sent whole.
+The analyst can compare several plans in one turn. For an overdraft, `size_overdraft` calculates the
+smallest limit that meets the risk threshold on the simulated paths and tests up to the recorded
+facility limit. The full trace stays in the report, with shorter summaries sent to the model.
+
+The app leaves request pacing to the provider by default. Set `ADAPTION_CALLS_PER_MINUTE` to add
+local pacing. On a 429, the mission waits and retries only if the required delay fits
+`CASH_RISK_MAX_RATE_LIMIT_WAIT_SECONDS` (10 seconds by default). If a longer wait is needed, it can
+hand over an already verified plan or show the partial investigation.

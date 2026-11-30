@@ -94,6 +94,30 @@ def run_scenario(case, model_responder=None):
 
 
 class AnalystScenarioTest(unittest.TestCase):
+    def test_bounded_shortlist_against_scripted_free_plan(self):
+        def choose_shortlist(messages):
+            tool_outputs = [json.loads(row["output"]) for row in messages if row.get("type") == "function_call_output"]
+            if not tool_outputs:
+                gap_id = json.loads(messages[0]["content"])["forecast"]["gaps"][0]["id"]
+                name, arguments = "inspect_gap", {"gap_id": gap_id}
+            elif len(tool_outputs) == 1:
+                name, arguments = "test_free_shortlist", {}
+            else:
+                name = "recommend_tested_plan"
+                arguments = {"test_id": tool_outputs[-1]["best_test_id"], "rationale": "Use the lowest-cost fit."}
+            return {"output": [{"type": "function_call", "name": name, "arguments": json.dumps(arguments),
+                                "call_id": f"shortlist-{len(tool_outputs)}"}]}
+
+        scripted = run_scenario("free")
+        shortlist = run_scenario("free", model_responder=choose_shortlist)
+        batch = shortlist["trace"][1]["result"]
+        self.assertLessEqual(len(batch["plans"]), 3)
+        self.assertTrue(batch["free_comparison_complete"])
+        self.assertTrue(batch["plans"][0]["prerequisite_tests"])
+        self.assertEqual(shortlist["recommendation"]["test"]["p_shortfall_91d_after"],
+                         scripted["recommendation"]["test"]["p_shortfall_91d_after"])
+        self.assertLess(len(shortlist["trace"]), len(scripted["trace"]))
+
     def test_issues_exercise_free_paid_and_unresolved_paths(self):
         free, mixed, hard = (run_scenario(case) for case in ("free", "mixed", "unresolved"))
         for report in (free, mixed, hard):
@@ -204,6 +228,29 @@ class AnalystScenarioTest(unittest.TestCase):
         self.assertNotIn("investigation_status", result)
         self.assertEqual(result["recommendation"]["status"], "awaiting_approval")
         self.assertEqual(result["recommendation"]["selection_source"], "simulator_at_provider_limit")
+
+    def test_overdraft_sizing_finds_the_smallest_limit_on_the_tested_paths(self):
+        def respond(messages):
+            outputs = [json.loads(item["output"]) for item in messages if item.get("type") == "function_call_output"]
+            if not outputs:
+                gap = json.loads(messages[0]["content"])["forecast"]["gaps"][0]
+                name, args = "inspect_gap", {"gap_id": gap["id"]}
+            elif len(outputs) == 1:
+                name, args = "test_fixes", {"bill_ids": [304, 306], "size_overdraft": True}
+            else:
+                limit = outputs[-1]["overdraft_sizing"]["tested_limit"]
+                name, args = "test_fixes", {"bill_ids": [304, 306], "overdraft_limit": round(limit - .01, 2)}
+            return {"output": [{"type": "function_call", "name": name, "call_id": f"size-{len(outputs)}",
+                                "arguments": json.dumps(args)}]}
+
+        with patch.object(analyst, "MAX_TOOL_CALLS", 3):
+            result = run_scenario("mixed", respond)
+        _, automatic, smaller = [row["result"] for row in result["trace"]]
+        self.assertTrue(automatic["meets_target"])
+        self.assertTrue(automatic["needs_approval"])
+        self.assertLess(automatic["overdraft_sizing"]["tested_limit"], 3000)
+        self.assertFalse(smaller["meets_target"])
+        self.assertEqual(result["recommendation"]["status"], "awaiting_approval")
 
     def test_provider_limit_without_a_verified_plan_keeps_the_case_retryable(self):
         def respond(_):
