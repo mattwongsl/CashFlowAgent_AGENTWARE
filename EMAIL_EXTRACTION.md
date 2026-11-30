@@ -1,14 +1,23 @@
 # Email extraction setup
 
-Validated payment signals now enqueue a forecast in the same database
-transaction as extraction. Apply the updated schema to a development database,
+Newly received emails enqueue a forecast in the same database transaction as
+extraction, including emails without validated signals. Initial seed-backlog
+emails do not create forecast jobs; released held-back messages and messages
+inserted after the seed do. Seed injections that add bills or invoices
+enqueue one forecast per injection transaction. Apply the updated schema to a development database,
 then run `python -m scripts.watch_email_forecasts` while monitoring is desired.
 Each queued email uses its stable message ID as the analyst event ID; the
-worker retries incomplete investigations and recovers expired claims. The
-Mailpit watcher also runs one queued forecast per poll. No forecast is queued
-for irrelevant or exclusively unverified signals. Forecasting uses the Toronto
+worker retries incomplete investigations with backoff (at most three attempts)
+and recovers expired claims. The
+Mailpit watcher also runs one queued forecast per poll. Forecasting uses the Toronto
 date when the signal was processed, so late-arriving mail includes the signal.
 This does not implement Gmail inbox sync or automatic email/calendar actions.
+
+The 30-second interval checks for queued work; it does not run a forecast when
+the queue is empty. Agent actions shows recent forecast activity and failures.
+For changes injected before this version, run `python -m scripts.queue_forecast`
+once to queue the current snapshot. A forecast worker must be running. Queue
+retries stop after three failures; inspect the issue before manually requeuing.
 
 For the seeded database inbox, run
 `python -m scripts.watch_seed_emails --since YYYY-MM-DD`. The date is the

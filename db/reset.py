@@ -23,12 +23,12 @@ import sys
 from db.connection import get_connection
 
 ALL_TABLES = [
-    "email_forecast_queue", "event_log", "actions", "action_plan_decisions", "action_plans", "forecast_runs", "payment_signals", "processed_emails", "sync_state",
+    "email_forecast_queue", "seed_forecast_queue", "event_log", "actions", "action_plan_decisions", "action_plans", "forecast_runs", "payment_signals", "processed_emails", "sync_state",
     "emails", "bank_balance", "bank_transactions", "bills", "suppliers", "invoice_lines",
     "invoices", "purchase_orders", "products", "customers", "credit_facilities", "incidents", "seed_meta",
     "bill_payment_allocations", "bill_payment_installments", "bill_payment_schedules",
 ]
-AGENT_TABLES = ["email_forecast_queue", "event_log", "actions", "action_plan_decisions", "action_plans", "forecast_runs",
+AGENT_TABLES = ["email_forecast_queue", "seed_forecast_queue", "event_log", "actions", "action_plan_decisions", "action_plans", "forecast_runs",
                 "payment_signals", "processed_emails"]
 
 

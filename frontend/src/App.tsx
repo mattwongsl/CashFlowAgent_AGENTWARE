@@ -16,7 +16,13 @@ const options:Record<string,{label:string,fields:string[]}>= {'outbound-emails':
 function Records({date,token,kind}:{date:string,token:string,kind:string}){const [query,setQuery]=useState('');const [offset,setOffset]=useState(0);const {data,error}=useData<Page>(kind,token,{as_of:date,q:query,offset:String(offset),limit:'25'});const opt=options[kind];return <section className={`panel records-panel records-${kind}`}><div className="section-head"><h2>{opt.label}</h2><input aria-label="Search records" placeholder="Search records" value={query} onChange={e=>{setQuery(e.target.value);setOffset(0)}}/></div>{kind==='email-drafts'&&<p className="notice">Review drafts here. Your execution worker resolves the recipient and records delivery.</p>}{kind==='actions'&&<p className="muted">This table shows actions published today. The report above shows the selected business date.</p>}{!data?<State error={error}/>:<><Table rows={data.items} fields={opt.fields}/><div className="pagination"><button disabled={offset===0} onClick={()=>setOffset(Math.max(0,offset-25))}>Previous</button><span>{data.total?offset+1:0}–{Math.min(offset+25,data.total)} of {data.total}</span><button disabled={offset+25>=data.total} onClick={()=>setOffset(offset+25)}>Next</button></div></>}</section>}
 function AgentActions({date, token}: {date: string; token: string}) {
   const {data, error} = useData<AnalystCaseResult>('analyst', token, {as_of: date});
+  const activity = useData<{items:Row[]}>('forecast-activity', token, {});
   return <>
+    <section className="panel"><h2>Forecast activity</h2>
+      <p className="muted">Forecasts run for queued emails and seed changes. The worker periodically checks for new work.</p>
+      {activity.error && <p role="alert">Forecast activity is unavailable. Check the backend and database schema.</p>}
+      {activity.data && <Table rows={activity.data.items} fields={['source','trigger','business_date','status','attempts','created_at','last_error']}/>}
+    </section>
     {data ? <AnalystCase data={data} token={token}/> : <State error={error}/>}
     <Records date={date} token={token} kind="actions"/>
   </>;

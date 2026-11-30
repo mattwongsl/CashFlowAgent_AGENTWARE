@@ -270,18 +270,64 @@ create table if not exists email_forecast_queue (
   attempts integer not null default 0,
   completed_at timestamptz
 );
+alter table email_forecast_queue add column if not exists created_at timestamptz not null default now();
+alter table email_forecast_queue add column if not exists available_at timestamptz not null default now();
+alter table email_forecast_queue add column if not exists last_error text;
+
+create table if not exists seed_forecast_queue (
+  event_id text primary key, trigger text not null check (trigger in ('bill','invoice_change','manual')),
+  business_date date not null, status text not null default 'pending', claim_token text,
+  lease_until timestamptz, attempts integer not null default 0, completed_at timestamptz,
+  created_at timestamptz not null default now(), available_at timestamptz not null default now(), last_error text
+);
 
 create or replace function claim_email_forecast(p_token text)
 returns setof email_forecast_queue language plpgsql security invoker as $$
 begin
+  update email_forecast_queue set status='failed', claim_token=null, lease_until=null, last_error='attempts_exhausted'
+    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()));
   return query update email_forecast_queue q set status='processing', claim_token=p_token,
     lease_until=now()+interval '30 minutes', attempts=q.attempts+1
   where q.message_id=(select x.message_id from email_forecast_queue x
-    where x.status='pending' or (x.status='processing' and x.lease_until < now())
+    where x.attempts < 3 and ((x.status='pending' and x.available_at <= now()) or (x.status='processing' and x.lease_until < now()))
     order by x.business_date, x.message_id for update skip locked limit 1)
   returning q.*;
 end $$;
 revoke execute on function claim_email_forecast(text) from public;
+
+create or replace function claim_seed_forecast(p_token text)
+returns setof seed_forecast_queue language plpgsql security invoker as $$
+begin
+  update seed_forecast_queue set status='failed', claim_token=null, lease_until=null, last_error='attempts_exhausted'
+    where attempts >= 3 and (status='pending' or (status='processing' and lease_until < now()));
+  return query update seed_forecast_queue q set status='processing', claim_token=p_token,
+    lease_until=now()+interval '30 minutes', attempts=q.attempts+1
+  where q.event_id=(select x.event_id from seed_forecast_queue x
+    where x.attempts < 3 and ((x.status='pending' and x.available_at <= now()) or (x.status='processing' and x.lease_until < now()))
+    order by x.created_at, x.event_id for update skip locked limit 1)
+  returning q.*;
+end $$;
+revoke execute on function claim_seed_forecast(text) from public;
+
+create or replace function finish_forecast_job(p_kind text, p_id text, p_token text, p_success boolean)
+returns boolean language plpgsql security invoker as $$
+begin
+  if p_kind='email' then
+    update email_forecast_queue set status=case when p_success then 'done' when attempts >= 3 then 'failed' else 'pending' end,
+      available_at=case when p_success then available_at else now()+interval '5 minutes' * power(2,least(attempts-1, 2)) end,
+      completed_at=case when p_success then now() else null end,
+      last_error=case when p_success then null else 'forecast_failed' end, claim_token=null, lease_until=null
+    where message_id=p_id and status='processing' and claim_token=p_token and lease_until > now();
+  elsif p_kind='seed' then
+    update seed_forecast_queue set status=case when p_success then 'done' when attempts >= 3 then 'failed' else 'pending' end,
+      available_at=case when p_success then available_at else now()+interval '5 minutes' * power(2,least(attempts-1, 2)) end,
+      completed_at=case when p_success then now() else null end,
+      last_error=case when p_success then null else 'forecast_failed' end, claim_token=null, lease_until=null
+    where event_id=p_id and status='processing' and claim_token=p_token and lease_until > now();
+  else raise exception 'invalid forecast job kind'; end if;
+  return found;
+end $$;
+revoke execute on function finish_forecast_job(text,text,text,boolean) from public;
 
 -- Signal writes and the final processing state commit as one transaction.
 create or replace function finish_email(p_message_id text, p_token text, p_passed boolean,
@@ -304,9 +350,12 @@ begin
   update processed_emails set status=p_status, passed_filter=p_passed, classification=p_classification,
     model_used=p_model, extraction_result=p_extraction, processed_at=now(), claim_token=null,lease_until=null,error_code=null
   where message_id=p_message_id;
-  if exists (select 1 from payment_signals where source_email_id=p_message_id and validation_status='validated') then
+  if p_status in ('processed','irrelevant','review_required') then
     insert into email_forecast_queue(message_id,business_date)
-    select message_id, (now() at time zone 'America/Toronto')::date from emails where message_id=p_message_id
+    select e.message_id, (now() at time zone 'America/Toronto')::date from emails e
+    left join seed_meta sm on sm.key='seed'
+    where e.message_id=p_message_id and (e.source <> 'seed' or e.held_back
+      or sm.updated_at is null or e.created_at > sm.updated_at)
     on conflict (message_id) do nothing;
   end if;
   return true;
@@ -781,7 +830,7 @@ begin
                            'suppliers','bills','bank_transactions','bank_balance','credit_facilities',
                            'emails','sync_state','processed_emails','payment_signals','forecast_runs',
                            'actions','action_plans','action_plan_decisions','event_log','seed_meta','incidents',
-                           'agent_control','email_forecast_queue','bill_payment_schedules','bill_payment_installments','bill_payment_allocations']
+                           'agent_control','email_forecast_queue','seed_forecast_queue','bill_payment_schedules','bill_payment_installments','bill_payment_allocations']
   loop
     execute format('alter table %I enable row level security', t);
   end loop;
@@ -795,6 +844,8 @@ begin
     grant all on all sequences in schema public to service_role;
     grant execute on function save_cash_risk_case(jsonb) to service_role;
     grant execute on function claim_email_forecast(text) to service_role;
+    grant execute on function claim_seed_forecast(text) to service_role;
+    grant execute on function finish_forecast_job(text,text,text,boolean) to service_role;
     grant execute on function decide_action_plan(text,text,text,jsonb) to service_role;
     grant execute on function claim_plan_email(int,jsonb,jsonb,text,text,text,text,text) to service_role;
     grant execute on function complete_plan_email(int,text,text) to service_role;

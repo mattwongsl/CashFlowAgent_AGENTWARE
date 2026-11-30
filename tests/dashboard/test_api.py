@@ -11,6 +11,11 @@ class DashboardApiTests(unittest.TestCase):
         self.env.start(); self.client = TestClient(app); self.headers={'Authorization':'Bearer secret'}
     def tearDown(self): self.env.stop()
 
+    @patch('dashboard_api.main.repo.forecast_activity', return_value={'items': [{'source': 'email', 'status': 'pending'}]})
+    def test_forecast_activity_requires_token(self, activity):
+        self.assertEqual(self.client.get('/api/forecast-activity').status_code, 401)
+        self.assertEqual(self.client.get('/api/forecast-activity', headers=self.headers).json()['items'][0]['status'], 'pending')
+
     @patch('dashboard_api.main.repo.db.decide_action_plan')
     def test_plan_decision_requires_auth_and_preserves_reviewed_terms(self, decide):
         decide.return_value = {'decision': 'approved'}

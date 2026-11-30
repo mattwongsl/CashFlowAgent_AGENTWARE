@@ -101,6 +101,10 @@ def dashboard(as_of: date = Depends(day)):
 def analyst(as_of: date = Depends(day)):
     return safe(repo.analyst_case, as_of)
 
+@app.get('/api/forecast-activity', dependencies=[Depends(auth)])
+def forecast_activity():
+    return safe(repo.forecast_activity)
+
 @app.post('/api/action-plans/{plan_id}/decision', dependencies=[Depends(auth)])
 def decide_plan(plan_id: str, body: PlanDecision, request: Request):
     if request.headers.get('origin') and request.headers['origin'] not in origins:

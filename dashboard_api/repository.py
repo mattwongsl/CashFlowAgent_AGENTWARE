@@ -59,6 +59,21 @@ def actions(day):
     return records('actions', 'id,forecast_run_id,type,target_type,target_id,cost,risk_removed,status,draft_text,created_at,plan_id', 'created_at', day)
 
 
+def forecast_activity():
+    fields = 'business_date,status,attempts,created_at,completed_at,available_at,last_error'
+    emails = (db.client().table('email_forecast_queue').select(fields).order('created_at', desc=True).limit(8).execute().data or [])
+    changes = (db.client().table('seed_forecast_queue').select(fields + ',trigger').order('created_at', desc=True).limit(8).execute().data or [])
+    processed = (db.client().table('processed_emails').select('status,attempts,processed_at,error_code,classification')
+                 .order('processed_at', desc=True).limit(8).execute().data or [])
+    items = ([{**item, 'source': 'email forecast'} for item in emails]
+             + [{**item, 'source': 'business change'} for item in changes]
+             + [{'source': 'email extraction', 'trigger': item.get('classification'), 'status': item.get('status'),
+                 'attempts': item.get('attempts'), 'created_at': item.get('processed_at'), 'last_error': item.get('error_code')}
+                for item in processed])
+    items.sort(key=lambda x: x.get('created_at') or '', reverse=True)
+    return {'items': items[:10]}
+
+
 def events(day):
     return records('event_log', 'id,ts,step,details', 'ts', day)
 

@@ -590,13 +590,23 @@ def claim_email_forecast(token: str) -> Row | None:
     return rows[0] if rows else None
 
 
+def claim_seed_forecast(token: str) -> Row | None:
+    rows = client().rpc('claim_seed_forecast', {'p_token': token}).execute().data or []
+    return rows[0] if rows else None
+
+
+def queue_manual_forecast(event_id: str, business_date: date) -> None:
+    client().table('seed_forecast_queue').insert({'event_id': event_id, 'trigger': 'manual',
+        'business_date': business_date.isoformat()}).execute()
+
+
 def finish_email_forecast(message_id: str, token: str, success: bool) -> bool:
-    from datetime import datetime, timezone
-    fields = {"status": "done" if success else "pending", "claim_token": None, "lease_until": None,
-              "completed_at": datetime.now(timezone.utc).isoformat() if success else None}
-    rows = (client().table("email_forecast_queue").update(fields).eq("message_id", message_id)
-            .eq("status", "processing").eq("claim_token", token).execute().data)
-    return bool(rows)
+    return finish_forecast_job('email', message_id, token, success)
+
+
+def finish_forecast_job(kind: str, job_id: str, token: str, success: bool) -> bool:
+    return bool(client().rpc('finish_forecast_job', {'p_kind': kind, 'p_id': job_id,
+                       'p_token': token, 'p_success': success}).execute().data)
 
 
 def claim_reminder(action: Row) -> bool:

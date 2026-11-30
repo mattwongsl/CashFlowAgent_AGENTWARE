@@ -5,6 +5,23 @@ from dashboard_api import repository
 
 class RepositoryTests(unittest.TestCase):
     @patch('dashboard_api.repository.db')
+    def test_forecast_activity_combines_queues_and_extraction(self, db):
+        from unittest.mock import MagicMock
+        rows = {
+            'email_forecast_queue': [{'status': 'pending', 'created_at': '2026-01-03T00:00:00Z'}],
+            'seed_forecast_queue': [{'status': 'done', 'trigger': 'bill', 'created_at': '2026-01-02T00:00:00Z'}],
+            'processed_emails': [{'status': 'failed', 'processed_at': '2026-01-04T00:00:00Z', 'error_code': 'adaption_timeout'}],
+        }
+        def table(name):
+            query = MagicMock()
+            query.select.return_value.order.return_value.limit.return_value.execute.return_value.data = rows[name]
+            return query
+        db.client.return_value.table.side_effect = table
+        items = repository.forecast_activity()['items']
+        self.assertEqual([item['source'] for item in items], ['email extraction', 'email forecast', 'business change'])
+        self.assertEqual(items[0]['last_error'], 'adaption_timeout')
+
+    @patch('dashboard_api.repository.db')
     @patch('dashboard_api.repository.records')
     def test_outbound_history_distinguishes_accepted_from_unconfirmed(self, records, db):
         records.return_value = [
