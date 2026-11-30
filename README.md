@@ -1,6 +1,10 @@
 # Headroom AI — your personal cashflow analyst Agent
 
-Headroom AI forecasts a business's cash flow, investigates shortfall risks and tests possible solutions. The demo uses a fictional business (called Northbound Box & Print Ltd.) and a Supabase sandbox. Mailpit captures test email locally.
+Headroom AI is a cash-flow analyst for small businesses. It reads the ledger and inbox, then runs 5,000 Monte Carlo simulations to forecast daily cash over the next 91 days and flag when the business could fall short.
+
+When risk crosses the owner's limit, DeepSeek investigates the invoices, bills and payment evidence behind the gap. It tests reminders, bill rescheduling, discounts and financing on the same simulated paths, then reports each plan's impact and cost. Headroom can send eligible reminders automatically and track payment follow-up. Paid offers and borrowing require owner approval.
+
+The demo uses a fictional business (called Northbound Box & Print Ltd.) and a Supabase sandbox. Mailpit captures test email locally.
 
 **Live DeepSeek run:** Follow the [quick start](#quick-start) and [send a test email](#run-the-demo). The live agent requires an Adaption API key with inference credits and a Supabase sandbox. Allow **about 10 minutes for local setup** once the prerequisites and accounts are ready. Downloads, account provisioning and model runtime vary.
 
