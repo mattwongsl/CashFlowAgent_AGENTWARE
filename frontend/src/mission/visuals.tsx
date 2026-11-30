@@ -74,7 +74,7 @@ export function RiskDial({risk, threshold = .1, after}: {risk: number | null | u
     <div style={{position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', textAlign: 'center'}}>
       <div>
         <div className="big" style={{color}}><Num value={shown} format={v => `${(v * 100).toFixed(1)}%`}/></div>
-        <div className="eyebrow" style={{marginTop: 8, fontSize: 9, letterSpacing: '.12em'}}>chance of running out</div>
+        <div className="eyebrow" style={{marginTop: 8, fontSize: 9, letterSpacing: '.06em', whiteSpace: 'nowrap'}}>chance of running out</div>
         <div className="mono faint" style={{marginTop: 3, fontSize: 10.5}}>next 91 days</div>
       </div>
     </div>
@@ -155,7 +155,7 @@ export function FutureCloud({f, after, height = 380}: {f: any; after?: any; heig
     <Canvas camera={{position: [0, 2.2, 8.5], fov: 42}} dpr={[1, 2]}>
       <fog attach="fog" args={['#07080a', 7, 16]}/>
       <Paths f={f} after={after}/>
-      <OrbitControls enableZoom={false} enablePan={false} autoRotate={false} minPolarAngle={.9} maxPolarAngle={1.6}/>
+      <OrbitControls enableZoom={false} enablePan={false} autoRotate={false} minPolarAngle={.9} maxPolarAngle={1.6} minAzimuthAngle={-.9} maxAzimuthAngle={.9}/>
     </Canvas>
   </div>;
 }

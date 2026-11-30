@@ -11,3 +11,4 @@ out/
 frontend/node_modules/
 frontend/dist/
 *.tsbuildinfo
+.playwright-mcp/

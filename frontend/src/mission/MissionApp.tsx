@@ -1,9 +1,9 @@
-import {createContext, useContext, useEffect, useMemo, useState} from 'react';
+import {createContext, useContext, useEffect, useMemo, useRef, useState} from 'react';
 import {Link, NavLink, Navigate, Route, Routes, useLocation} from 'react-router-dom';
 import {AnimatePresence, LayoutGroup, motion} from 'framer-motion';
 import {Activity, BookOpen, Dices, FlaskConical, Play, RotateCcw, ShieldCheck, Sparkles, Zap} from 'lucide-react';
 import './mission.css';
-import {api, getToken, money, pct, phaseOf, shortDate, time, tokenKey, plan, testsFrom, usePoll, useRunEvents, TOOL_LABEL} from './lib';
+import {api, getToken, money, pct, phaseOf, shortDate, time, tokenKey, tidy, plan, planParts, argsSummary, testsFrom, usePoll, useRunEvents, TOOL_LABEL} from './lib';
 import type {Ev, Mission} from './lib';
 import {AgentCore, Cursor, Fan, FutureCloud, Num, RiskDial} from './visuals';
 import {Timeline} from './Timeline';
@@ -100,9 +100,17 @@ function Shell({onBadKey}: {onBadKey: () => void}) {
   </C.Provider>;
 }
 
-function KillSwitch({on}: {on: boolean}) {
+function KillSwitch({on: polled}: {on: boolean}) {
+  const {setErr} = useM();
   const [pending, setPending] = useState(false);
-  const toggle = async () => { setPending(true); try { await api('kill', {method: 'POST', body: {on: !on}}); } finally { setPending(false); } };
+  const [mine, setMine] = useState<boolean | null>(null);
+  useEffect(() => { setMine(null); }, [polled]);
+  const on = mine ?? polled;
+  const toggle = async () => {
+    setPending(true);
+    try { await api('kill', {method: 'POST', body: {on: !on}}); setMine(!on); }
+    catch (e: any) { setErr(e.message); } finally { setPending(false); }
+  };
   return <button className={`kill ${on ? 'on' : ''}`} onClick={toggle} aria-pressed={on} title="Stops every agent run immediately, mid-call">
     <span>{pending ? '…' : on ? 'STOPPED' : 'KILL SWITCH'}</span><span className="knob"><i/></span></button>;
 }
@@ -112,7 +120,12 @@ function Dock() {
   const [pace, setPace] = useState(0.6);
   const running = !!state?.running;
   const demo = !!state?.demo_controls;
-  const dis = (x: boolean) => ({'aria-disabled': x || busy || running ? 'true' : 'false'} as any);
+  const killed = !!state?.kill_switch?.on;
+  const dis = (x: boolean) => {
+    const off = x || busy || running || killed;
+    return {disabled: off, 'aria-disabled': off ? 'true' : 'false',
+      title: killed ? 'Kill switch is on: turn it off to start a run' : running ? 'A run is in progress' : x ? 'Demo controls are off (DEMO_CONTROLS=1 in .env)' : undefined} as any;
+  };
   const reset = async () => { try { await api('reset', {method: 'POST'}); } catch (e: any) { setErr(e.message); } };
   return <div className="dock">
     <button className="btn primary" {...dis(!demo)} onClick={() => start({scenario: 'demo', pace})}><Play size={14}/>Run the demo</button>
@@ -121,9 +134,9 @@ function Dock() {
     <button className="btn" {...dis(false)} onClick={() => start({inject: false, pace})}><Activity size={14}/>Daily check</button>
     <span className="sep"/>
     <label className="row mono faint" style={{gap: 8}} data-hover>pace
-      <input type="range" min={0} max={2} step={0.2} value={pace} onChange={e => setPace(Number(e.target.value))} style={{width: 70, accentColor: '#c6f45e'} as any}/>
+      <input type="range" min={0} max={2} step={0.2} value={pace} onChange={e => setPace(Number(e.target.value))} aria-label="Pause between steps" style={{width: 80, margin: 0, '--fill': `${pace / 2 * 100}%`} as any}/>
       <span style={{width: 26}}>{pace.toFixed(1)}s</span></label>
-    <button className="btn" {...dis(!demo)} onClick={reset} title="Clear agent memory and injected problems"><RotateCcw size={14}/>Reset</button>
+    <button className="btn" {...dis(!demo)} {...(!demo || busy || running ? {} : {title: 'Clear agent memory and injected problems'})} onClick={reset}><RotateCcw size={14}/>Reset</button>
     {running && <span className="chip lime"><span className="dot"/>running</span>}
     {err && <span className="chip ember" onClick={() => setErr('')}>{err}</span>}
     {state && !demo && <span className="chip faint">demo controls off (DEMO_CONTROLS=1)</span>}
@@ -148,7 +161,7 @@ function Control() {
     <div className="stack">
       <div className="pane glow">
         <div className="between"><span className="eyebrow">91-day outlook</span>
-          <span className={`chip ${mission?.status === 'resolved' || mission?.status === 'monitor' ? 'lime' : mission?.status === 'unresolved' || f?.needs_action ? 'ember' : ''}`}>
+          <span className={`chip ${mission?.status === 'resolved' || mission?.status === 'monitor' ? 'lime' : ['unresolved', 'killed', 'failed'].includes(mission?.status) || f?.needs_action ? 'ember' : mission?.status === 'incomplete' ? 'amber' : ''}`}>
             {mission?.status || 'idle'}</span></div>
         <div style={{margin: '14px 0 6px'}}><RiskDial risk={f?.risk_91d ?? null} threshold={f?.risk_threshold ?? .1} after={a?.risk_91d ?? null}/></div>
         {a && <p className="muted" style={{textAlign: 'center', fontSize: 12.5}}>was <span style={{color: 'var(--ember)'}}>{pct(f?.risk_91d)}</span> before the plan</p>}
@@ -161,14 +174,14 @@ function Control() {
           <dt>Lowest likely day</dt><dd>{f.riskiest_day ? `${shortDate(f.riskiest_day.date)} · ${money(f.riskiest_day.p50)}` : '—'}</dd>
           <dt>Cash gaps</dt><dd>{f.gaps.length || 'none'}</dd>
           <dt>Safe to spend</dt><dd>{money(f.spare_cash?.best_amount)}</dd>
-          <dt>Facility for ≤10%</dt><dd>{money(f.facility_needed)}</dd>
+          <dt>Facility for ≤{pct(f.risk_threshold ?? .1, 0)}</dt><dd>{money(f.facility_needed)}</dd>
         </dl>}
       </div>
       {(mission?.incidents?.length ?? 0) > 0 && <div className="pane">
         <span className="eyebrow">Injected for this run</span>
         <div className="stack" style={{marginTop: 10}}>{(mission?.incidents || []).map((i: any) =>
-          <div key={i.id} className="row" style={{alignItems: 'flex-start'}}><span className="chip amber">{i.kind.replace('_', ' ')}</span>
-            <span className="muted" style={{fontSize: 12.5}}>{i.title}</span></div>)}</div>
+          <div key={i.id} className="row" style={{alignItems: 'flex-start'}}><span className="chip amber">{String(i.kind).replace(/_/g, ' ')}</span>
+            <span className="muted" style={{fontSize: 12.5}}>{tidy(i.title)}</span></div>)}</div>
       </div>}
     </div>
 
@@ -183,7 +196,7 @@ function Control() {
         <div className="between" style={{marginBottom: 4}}>
           <div><span className="eyebrow">Live run</span><h2 style={{fontSize: 22, marginTop: 4}}>What the agent is doing</h2></div>
           <span className="mono faint">{mission?.id || ''}</span></div>
-        <div className="scroll"><Timeline events={events}/></div>
+        <Follow count={events.length}><Timeline events={events}/></Follow>
       </div>
     </div>
 
@@ -217,11 +230,27 @@ function Control() {
         <div className="between"><span className="eyebrow">Guardrail verdicts</span><ShieldCheck size={15} color="var(--lime)"/></div>
         <div className="stack" style={{marginTop: 10}}>{(mission?.actions || []).map((x: any, i: number) =>
           <motion.div key={i} initial={{opacity: 0, x: 10}} animate={{opacity: 1, x: 0}} transition={{delay: i * .08}}>
-            <div className="between"><span style={{fontSize: 13}}>{x.label}</span>
+            <div className="between"><span style={{fontSize: 13}}>{tidy(x.label)}</span>
               <span className={`chip ${x.decision === 'automatic' ? 'lime' : 'amber'}`}>{x.decision === 'automatic' ? 'auto' : 'owner'}</span></div>
             <div className="faint" style={{fontSize: 12, marginTop: 3}}>{x.reason}</div></motion.div>)}</div>
       </div>}
     </div>
+  </div>;
+}
+
+/** Scroll box that follows new events, unless the viewer has scrolled up to read; then offers a jump back. */
+function Follow({count, children}: {count: number; children: React.ReactNode}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && pinned) requestAnimationFrame(() => el.scrollTo({top: el.scrollHeight, behavior: 'smooth'}));
+  }, [count, pinned]);
+  const onScroll = () => { const el = ref.current; if (el) setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80); };
+  return <div style={{position: 'relative'}}>
+    <div className="scroll" ref={ref} onScroll={onScroll}>{children}</div>
+    <AnimatePresence>{!pinned && <motion.button className="jump" initial={{opacity: 0, y: 8}} animate={{opacity: 1, y: 0}} exit={{opacity: 0, y: 8}}
+      onClick={() => setPinned(true)}>↓ Latest step</motion.button>}</AnimatePresence>
   </div>;
 }
 
@@ -230,7 +259,7 @@ function Simulation() {
   const {mission} = useM();
   const [view, setView] = useState<'before' | 'after'>('before');
   const f = mission?.forecast, a = mission?.after;
-  useEffect(() => { setView(a ? 'after' : 'before'); }, [a]);
+  useEffect(() => { setView(a ? 'after' : 'before'); }, [mission?.id, !!a]);  // not [a]: polling hands back a new object every few seconds
   if (!f) return <div className="page"><div className="empty">Run the agent to see its simulated futures.</div></div>;
   const shown = view === 'after' && a ? a : f;
   const maxP = Math.max(...shown.daily.map((d: any) => d.p_shortfall), shown.risk_threshold);
@@ -239,8 +268,12 @@ function Simulation() {
       <div><span className="eyebrow">Monte Carlo · {f.n_sims.toLocaleString()} futures · 91 days</span>
         <h1 style={{fontSize: 44, marginTop: 6}}>Every way the next 13 weeks could go.</h1>
         <p className="muted" style={{maxWidth: 640, marginTop: 8}}>Each line is one simulated future of the bank balance: every unpaid invoice paid on a date drawn from that customer’s own payment history, every bill on its date. Red lines dip below zero. Drag to rotate.</p></div>
-      <div className="tabs">{(['before', 'after'] as const).map(v => <button key={v} className={`tab ${(view === v && (v === 'before' || a)) || (v === 'before' && !a) ? 'on' : ''}`} aria-disabled={v === 'after' && !a ? 'true' : 'false'}
-        onClick={() => setView(v)}>{((view === v && (v === 'before' || a)) || (v === 'before' && !a)) && <motion.span layoutId="sv" className="pill"/>}{v === 'before' ? 'Before' : 'With the plan'}</button>)}</div>
+      <div style={{display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8}}>
+        <div className="tabs">{(['before', 'after'] as const).map(v => <button key={v} className={`tab ${(view === v && (v === 'before' || a)) || (v === 'before' && !a) ? 'on' : ''}`} disabled={v === 'after' && !a}
+          title={v === 'after' && !a ? 'Available once a run ends with a plan' : undefined}
+          onClick={() => setView(v)}>{((view === v && (v === 'before' || a)) || (v === 'before' && !a)) && <motion.span layoutId="sv" className="pill"/>}{v === 'before' ? 'Before' : 'With the plan'}</button>)}</div>
+        {!a && <span className="mono faint" style={{fontSize: 11}}>{mission?.status === 'running' ? 'plan view unlocks when the agent picks a plan' : 'no plan from the last run · press Run the demo'}</span>}
+      </div>
     </div>
     <div className="pane glow" style={{padding: 0}}>
       <FutureCloud f={f} after={view === 'after' ? a : undefined} height={460}/>
@@ -284,20 +317,21 @@ function FixLab() {
   const tests = all.filter((t: any) => !t.error);
   const rejected = all.filter((t: any) => t.error);
   if (!tests.length) return <div className="page"><div className="empty">When the agent investigates, every fix it simulates lands here — ranked on the same 5,000 futures.</div></div>;
-  const sorted = [...tests].sort((x: any, y: any) => (x.p_after - y.p_after) || ((x.cost || 0) - (y.cost || 0)));
   const max = Math.max(...tests.map((t: any) => t.p_before || 0));
   const chosen = mission?.plan?.risk_after;
+  const isWin = (t: any) => chosen != null && Math.abs(t.p_after - chosen) < 1e-6 && t.meets_target;
+  const sorted = [...tests].sort((x: any, y: any) => (Number(isWin(y)) - Number(isWin(x))) || (x.p_after - y.p_after) || ((x.cost || 0) - (y.cost || 0)));
   return <div className="page stack">
     <div><span className="eyebrow">Fix lab · {tests.length} plans simulated by the agent</span>
       <h1 style={{fontSize: 44, marginTop: 6}}>Every option it tried, side by side.</h1>
       <p className="muted" style={{maxWidth: 680, marginTop: 8}}>Each fix is replayed on the exact same simulated futures (common random numbers), so the difference in risk comes from the fix, not from luck. Free fixes come first: a small bundle is tested, and each fix in it is also measured on its own, before any paid option.</p></div>
     <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(300px,1fr))', gap: 14}}>
       {sorted.map((t: any, i: number) => {
-        const win = chosen != null && Math.abs(t.p_after - chosen) < 1e-6 && t.meets_target;
+        const win = isWin(t);
         return <motion.div key={t.test_id} className={`pane ${win ? 'glow' : ''}`} initial={{opacity: 0, y: 16}} animate={{opacity: 1, y: 0}} transition={{delay: i * .04}}>
           <div className="between"><span className="mono faint">test #{t.test_id}</span>
             <span className={`chip ${win ? 'lime' : t.meets_target ? 'cyan' : ''}`}>{win ? 'chosen' : t.meets_target ? 'meets target' : t.free ? 'free' : 'paid'}</span></div>
-          <div style={{margin: '12px 0 8px', fontSize: 13.5}}>{plan(t)}</div>
+          <ul className="plan-parts">{planParts(t).map((x, k) => <li key={k}>{x}</li>)}</ul>
           <div className="row" style={{gap: 10}}><span className="mid" style={{color: t.meets_target ? 'var(--lime)' : 'var(--text)'}}>{pct(t.p_after)}</span>
             <span className="faint">from {pct(t.p_before)}</span><span style={{marginLeft: 'auto'}} className="mono">{money(t.cost)}</span></div>
           <div className="bar" style={{marginTop: 10}}><i style={{width: `${(t.p_after || 0) / (max || 1) * 100}%`, background: t.meets_target ? 'var(--lime)' : 'var(--ember)'}}/></div>
@@ -312,8 +346,8 @@ function FixLab() {
       })}
     </div>
     {rejected.length > 0 && <div className="pane"><span className="eyebrow">Refused by the rules ({rejected.length})</span>
-      <p className="muted" style={{marginTop: 6}}>The agent’s own tools enforce the method — e.g. free fixes must be tested before any paid option.</p>
-      <table className="t" style={{marginTop: 10}}><tbody>{rejected.slice(0, 6).map((r: any, i: number) => <tr key={i}><td className="mono">{String(r.arguments).slice(0, 90)}</td><td>{r.error}</td></tr>)}</tbody></table></div>}
+      <p className="muted" style={{marginTop: 6}}>Requests the agent’s own tools turned down. Each one tells the agent which rule it broke, and it corrects itself on the next call.</p>
+      <table className="t" style={{marginTop: 10}}><tbody>{rejected.slice(0, 6).map((r: any, i: number) => <tr key={i}><td>{r.error}</td><td className="muted" style={{textAlign: 'right'}}>{argsSummary(r.arguments)}</td></tr>)}</tbody></table></div>}
   </div>;
 }
 
@@ -324,7 +358,9 @@ function Audit() {
   const {data: trap} = usePoll<any>('trap-pack', 60000);
   const idx = i < 0 ? events.length - 1 : Math.min(i, events.length - 1);
   const cur = events[idx];
-  const guard = events.filter(e => e.step === 'mission.action' || e.step.startsWith('guardrail.'));
+  const acts = events.filter(e => e.step === 'mission.action');
+  const guard = acts.length ? acts : events.filter(e => e.step.startsWith('guardrail.'));
+  const human = (s: string) => s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' ') : '';
   return <div className="page stack">
     <div><span className="eyebrow">Audit trail · every step, replayable</span>
       <h1 style={{fontSize: 44, marginTop: 6}}>Nothing happens off the record.</h1>
@@ -332,16 +368,16 @@ function Audit() {
     <div className="pane glow">
       <div className="between"><span className="eyebrow">Replay {mission?.id}</span><span className="mono faint">{events.length ? `${idx + 1} / ${events.length}` : ''}</span></div>
       <input type="range" min={0} max={Math.max(0, events.length - 1)} value={idx} onChange={e => setI(Number(e.target.value))}
-        style={{width: '100%', marginTop: 14, accentColor: '#c6f45e'} as any}/>
+        aria-label="Replay position" style={{'--fill': `${events.length > 1 ? idx / (events.length - 1) * 100 : 100}%`} as any}/>
       {cur && <div style={{marginTop: 14}}>
         <div className="row"><span className="chip cyan">{cur.step}</span><span className="mono faint">{time(cur.ts)}</span>
           {cur.details.tool && <span className="muted">{TOOL_LABEL[cur.details.tool] || cur.details.tool}</span>}</div>
-        <div className="ev" style={{marginTop: 10}}><div className="code" style={{maxHeight: 260}}>{JSON.stringify(cur.details, null, 2)}</div></div>
+        <div style={{marginTop: 10}}><div className="code" style={{maxHeight: 260}}>{JSON.stringify(cur.details, null, 2)}</div></div>
       </div>}
     </div>
     <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(380px,1fr))', gap: 14}}>
       <div className="pane"><span className="eyebrow">Guardrail decisions this run</span>
-        <table className="t" style={{marginTop: 10}}><tbody>{guard.length ? guard.map(e => <tr key={e.id}><td>{e.details.label || e.details.action}</td>
+        <table className="t" style={{marginTop: 10}}><tbody>{guard.length ? guard.map(e => <tr key={e.id}><td>{tidy(e.details.label) || human(e.details.action)}</td>
           <td><span className={`chip ${e.details.decision === 'automatic' || e.details.allowed ? 'lime' : 'amber'}`}>{e.details.decision || (e.details.allowed ? 'allowed' : 'blocked')}</span></td>
           <td className="muted">{e.details.reason}</td></tr>) : <tr><td className="muted">No actions in this run.</td></tr>}</tbody></table></div>
       <div className="pane"><span className="eyebrow">Trap Pack · 20 hostile inputs</span>
@@ -352,7 +388,8 @@ function Audit() {
           <table className="t"><tbody>{trap['results-run-2'].slice(0, 8).map((r: any) => <tr key={r.file}><td className="mono">{r.file.split('/')[1]}</td><td className="muted">{r.status}</td></tr>)}</tbody></table>
           <p className="faint" style={{marginTop: 8}}>Full write-up: tests/trap-pack/RESULTS.md</p></> : <p className="muted" style={{marginTop: 10}}>Loading…</p>}</div>
       <div className="pane"><span className="eyebrow">Runs</span>
-        <table className="t" style={{marginTop: 10}}><tbody>{(state?.missions || []).map((m: any) => <tr key={m.id} onClick={() => { setRunId(m.id); setI(-1); }} data-hover
+        <table className="t" style={{marginTop: 10}}><tbody>{(state?.missions || []).map((m: any) => <tr key={m.id} onClick={() => { setRunId(m.id); setI(-1); }} data-hover tabIndex={0} aria-selected={m.id === runId}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setRunId(m.id); setI(-1); } }}
           style={{background: m.id === runId ? 'rgba(198,244,94,.06)' : undefined}}><td className="mono">{m.id}</td><td>{m.scenario || (m.random_n ? `${m.random_n} random` : 'daily')}</td>
           <td><span className="chip">{m.status}</span></td><td className="muted">{pct(m.risk_before)} → {pct(m.risk_after)}</td></tr>)}</tbody></table></div>
     </div>

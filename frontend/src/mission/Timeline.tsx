@@ -2,7 +2,7 @@ import {AnimatePresence, motion} from 'framer-motion';
 import {AlertTriangle, Brain, CheckCircle2, CircleDollarSign, Cpu, FileText, Hand, Mail, OctagonX, PauseCircle,
   Receipt, ShieldCheck, ShieldAlert, Sparkles, Wrench} from 'lucide-react';
 import type {Ev} from './lib';
-import {leverLabel, money, parseJSON, plan, pct, shortDate, time, TOOL_LABEL} from './lib';
+import {callSummary, leverLabel, money, parseJSON, plan, pct, shortDate, tidy, time, TOOL_LABEL} from './lib';
 
 const PHASES: [string, string][] = [
   ['arrival', 'Something happened'], ['reading', 'Reading the inbox'], ['simulation', 'Simulating the future'],
@@ -29,13 +29,13 @@ function Card({e}: {e: Ev}) {
   switch (e.step) {
     case 'mission.start': return wrap('', ic(Sparkles), 'Run started', `Business date ${d.business_date}${d.scenario ? ` · scenario “${d.scenario}”` : d.random_n ? ` · ${d.random_n} random problems` : ' · daily check'}`);
     case 'mission.warning': return wrap('amber', ic(AlertTriangle, 'var(--amber)'), 'Heads-up', d.reason);
-    case 'mission.incident': return wrap('amber', ic(AlertTriangle, 'var(--amber)'), d.title,
+    case 'mission.incident': return wrap('amber', ic(AlertTriangle, 'var(--amber)'), tidy(d.title),
       <span className="faint">Demo injection · arrives as ordinary data, the agent isn’t told</span>,
       <div className="stack" style={{marginTop: 8}}>{(d.arrives_as || []).map((a: any, i: number) =>
         <div key={i} className="row" style={{gap: 8, fontSize: 12.5}}>{a.kind === 'email' ? ic(Mail) : a.kind === 'bill' ? ic(Receipt) : ic(FileText)}
           <span className="muted">{a.kind === 'email' ? `${a.from} — “${a.subject}”` : a.kind === 'bill' ? `${a.description} · ${money(a.amount)} due ${shortDate(a.due)}` : `Order ${a.invoice} · ${money(a.amount)} ships ${shortDate(a.ships)}`}</span></div>)}</div>);
     case 'email.claimed': return wrap('', ic(Mail), 'Picked up an email', <>from <span className="mono">{d.sender_domain}</span> · “{d.subject}”</>);
-    case 'email.filtered': return wrap(d.decision === 'extract' ? 'cyan' : '', ic(ShieldCheck), d.decision === 'extract' ? 'Free filter: worth reading' : 'Free filter: noise, skipped', `rule: ${d.reason} · no model call needed for this decision`);
+    case 'email.filtered': return wrap(d.decision === 'extract' ? 'cyan' : '', ic(ShieldCheck), d.decision === 'extract' ? 'Free filter: worth reading' : 'Free filter: noise, skipped', `rule: ${String(d.reason || '').replace(/_/g, ' ')} · no model call needed for this decision`);
     case 'email.extracted': return wrap('cyan', ic(Cpu, 'var(--cyan)'), `Gemini read it: ${String(d.classification).replace(/_/g, ' ')}`,
       `${d.tokens_in ?? '?'} tokens in · ${d.tokens_out ?? '?'} out`,
       (d.proposals || []).length ? <div className="code">{(d.proposals || []).map((p: any) => `${p.type} ${p.invoice_number || ''} ${p.promised_date || ''} ${p.amount ? '$' + p.amount : ''}\n“${p.evidence}”`).join('\n')}</div> : null);
@@ -57,7 +57,8 @@ function Card({e}: {e: Ev}) {
     case 'agent.message': return wrap('', ic(Brain, 'var(--violet)'), `“${d.text}”`, null, null, 'thought');
     case 'agent.tool_call': {
       const a = parseJSON(d.arguments);
-      return wrap('', ic(Wrench, 'var(--lime)'), TOOL_LABEL[d.tool] || d.tool, <span className="mono">{d.tool}({a ? Object.entries(a).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ').slice(0, 160) : ''})</span>);
+      const raw = `${d.tool}(${a ? Object.entries(a).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ') : ''})`;
+      return wrap('', ic(Wrench, 'var(--lime)'), TOOL_LABEL[d.tool] || d.tool, a && Object.keys(a).length ? <span title={raw}>{callSummary(d.tool, a) || <span className="mono">{raw.slice(0, 140)}</span>}</span> : null);
     }
     case 'agent.tool_result': {
       if (d.tool === 'test_plans' && (d.tests || []).length) {

@@ -112,6 +112,18 @@ def _test_summaries(tool: str | None, result, arguments=None) -> list[dict]:
             for x in [_test_summary("test_fixes", r, specs[i] if i < len(specs) else None)] if x]
 
 
+def _compact_action(a: dict) -> dict:
+    """What a plan step does, small enough to log: type, target, and the one number or date that matters."""
+    keep = {"type": a.get("type"), "id": a.get("target_id")}
+    if a.get("type") == "reschedule_bill":
+        keep["to"] = a.get("new_pay_date")
+        keep["supplier_must_agree"] = bool(a.get("verification_needed"))
+    for k in ("limit", "invoice_ids", "pay_by", "discount_pct"):
+        if a.get(k) is not None:
+            keep[k] = a[k]
+    return keep
+
+
 def _test_summary(tool: str | None, result, arguments=None) -> dict | None:
     """Compact, complete record of one simulated fix (the raw tool output is too long to log whole)."""
     if tool != "test_fixes":
@@ -127,7 +139,7 @@ def _test_summary(tool: str | None, result, arguments=None) -> dict | None:
     if "test_id" not in r:
         return None
     return {"test_id": r["test_id"], "free": r.get("free"), "needs_approval": r.get("needs_approval"),
-            "changes": r.get("changes"), "actions": [a.get("type") for a in r.get("actions") or []],
+            "changes": r.get("changes"), "actions": [_compact_action(a) for a in r.get("actions") or []],
             "p_before": r.get("p_shortfall_91d_before"), "p_after": r.get("p_shortfall_91d_after"),
             "gap_after": r.get("expected_gap_after"), "days_below_after": r.get("expected_days_below_after"),
             "cost": r.get("comparison_cost", r.get("expected_cost")), "meets_target": r.get("meets_target"),
