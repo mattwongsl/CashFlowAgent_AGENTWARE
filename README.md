@@ -8,6 +8,9 @@ Everything else waits for the owner's approval.
 Built for **AGENTWARE 2026**. The company, people, customers, suppliers, domains and numbers are
 all invented.
 
+**Judges:** [Read the demo video trace](traces/demo-video-trace.md) with zero setup,
+[run three cases without API keys](#quick-start), or [run the live Mailpit demo](#run-the-demo).
+
 ![Mission Control: one full agent run, from the problem arriving to the guarded plan](docs/img/mission-control.png)
 
 ## Contents
@@ -49,12 +52,11 @@ the flexo press, and a grocery-chain customer who pays about a month late.
    on the same 5,000 futures: paying bills on their due date instead of early, payment reminders,
    early-payment discounts, invoice financing and the overdraft. It must try the free options
    before any paid one.
-4. **Acts within limits.** Free, reversible actions run on their own. Borrowing, paying late and
-   anything unlisted wait for the owner. Approved reminders and discount offers go out by Gmail,
-   with the exact terms that were approved.
-5. **Shows its work.** Mission Control replays every step live: the problem arriving, the email
-   read, the simulation, each agent turn and tool call, every fix it tested, the chosen plan and each
-   guardrail decision.
+4. **Acts within limits.** The Mailpit demo can send eligible free reminders automatically.
+   The owner reviews paid offers, borrowing and supplier terms. An approved bill schedule
+   can be applied to the ledger, and approved demo credit queues a new forecast.
+5. **Shows its work.** Mission Control shows the simulation, agent turns, tool calls and tested
+   plans as the run progresses. Control Center shows classification, approval and action receipts.
 
 ## How it works
 
@@ -68,11 +70,11 @@ flowchart LR
     F -->|risk above limit| G[Cash-risk agent<br/>DeepSeek V4 Flash]
     G -->|test fixes| F
     G --> H[Guardrails]
-    H -->|within limits| I[Automatic action]
-    H -->|borrowing, paying late, unknown| J[Owner approval]
-    J --> K[Gmail sender]
+    H -->|eligible free outreach| I[Automatic Mailpit reminder]
+    H -->|plan terms| J[Owner review]
+    J --> K[Apply approved terms]
     E -.-> L[Mission Control<br/>and dashboard]
-    M[Kill switch] -.->|stops every step| C & G & K
+    M[Kill switch] -.->|guards processing and execution| C & G & K
 ```
 
 | Piece | Where | Details |
@@ -85,23 +87,23 @@ flowchart LR
 | Mission Control | [app/mission.py](app/mission.py), [frontend/src/mission/](frontend/src/mission/) | [docs/mission-control.md](docs/mission-control.md) |
 | Seed business and injected problems | [seed/](seed/) | [docs/incidents.md](docs/incidents.md) |
 
-**Why the fix comparisons are fair.** Every fix is replayed on the exact same 5,000 futures (common
-random numbers). When the agent says a reminder cuts the risk from 21% to 9%, that difference comes
-from the reminder, not from luck in the simulation.
+**How we compare fixes.** Each fix reuses the random draws across all 5,000 futures. A conditional
+test can show how much a payment by a specific date would help. The main forecast keeps the existing
+payment assumptions while the customer response is unknown.
 
-**Why the forecast doesn't cheat.** It only uses what was known on the business date: payments made
-after it, emails received after it and the ground-truth (`gt_*`) columns used for scoring are all
-out of reach. The agent reads the inbox through a view that has no `gt_*` columns.
+**Dated inputs.** The analyst uses payments and validated signals available on the business date.
+The inbox data and forecast snapshot exclude the seed's scoring fields.
 
 ## Safety
 
 Enforced in code, not in a prompt. Full details in [docs/SAFETY.md](docs/SAFETY.md).
 
-| What the agent wants to do | Rule |
+| Action in the dashboard workflow | Rule |
 |---|---|
-| Pay a bill on its due date instead of early; forecasts; drafts | Automatic |
-| Payment reminder | Automatic: template only, known address, at most once per invoice per 7 days |
-| Early-payment discount | Automatic up to 2% and $500 per invoice, $1,000 a week; above that, the owner |
+| Forecasts and follow-up checks | Automatic through the worker |
+| Free payment reminder | Automatic on opted-in Mailpit demo ledgers, with a known address and at most one reminder per invoice every 7 days |
+| Bill schedule change | Owner reviews and applies the exact terms. Late dates and splits require supplier agreement. |
+| Early-payment discount | Owner approval of the exact terms |
 | Overdraft or invoice financing | Owner approval |
 | Paying late, paying out money, deleting, sending to an unknown address | Owner approval |
 | Anything else | Owner approval (default deny) |
@@ -129,87 +131,111 @@ tested on May–August, which the tuning never saw:
 The bands run slightly narrow and the shortfall risk slightly high. The method and the honest
 reading are in [docs/forecast.md](docs/forecast.md).
 
-**A full demo run.** Three problems arrive as ordinary data: a late payment, a press breakdown and
-a tax reassessment. Risk goes from 21% to under 10% in about 2.5 minutes, for under 0.02 Adaption
-credits. Bill moves and reminders run on their own; anything that borrows waits for the owner.
+**A full demo run.** A dispute raised forecast shortfall risk to 11.36%. The analyst
+tested alternatives and the worker automatically captured four reminders in Mailpit
+within 2 minutes 23 seconds. The owner later approved simulated overdraft credit and
+the new forecast saved 10.00% risk. DeepSeek used 132,614 tokens, or approximately
+0.0077 Adaption credits at the rate recorded in the repo with uncached input.
+See the [demo video trace](traces/demo-video-trace.md) for measured and conditional
+results, action receipts and the separate owner decision.
 
 ![Fix lab: every plan the agent tested, side by side](docs/img/fix-lab.png)
 
 ## Quick start
 
-You need Python 3.11+, Node 18+ and a free [Supabase](https://supabase.com) project.
+To see a real run immediately, open the [demo video trace](traces/demo-video-trace.md)
+and its [structured tool log](traces/demo-video-trace.json).
+
+To run it locally with **Python 3.11+ and no credentials**:
 
 ```bash
 git clone https://github.com/mattwongsl/CashFlowAgent_AGENTWARE.git
 cd CashFlowAgent_AGENTWARE
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env            # then fill it in (below)
-python -m db.apply_schema        # tables, views, indexes
-python -m seed.seed --reset      # the demo business (deterministic, SEED = 42)
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+mkdir -p out
+PYTHONPATH=tests python -m test_analyst_scenarios > out/judge-scenarios.json
 ```
 
-Fill in `.env` (never commit it):
+Open `out/judge-scenarios.json` to see a free bill-move plan, a plan that needs
+overdraft approval and an unresolved case. These fixtures run the real forecast
+and analyst tool logic with scripted model responses, zero API charges and zero
+database or email setup.
 
-| Variable | What |
-|---|---|
-| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Supabase → Project Settings → API |
-| `SUPABASE_DB_URL` | Supabase → Database → Connection string (URI). Use the Session pooler URI if the direct one fails. |
-| `ADAPTION_API_KEY` | Adaption Labs key for the email reader and the agent |
-| `DASHBOARD_API_TOKEN` | Any long random string: `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
-| `DEMO_CONTROLS=1` | Enables the run, inject and reset buttons in Mission Control |
+## Run the demo
 
-Optional settings (models, rate limits, Gmail sender, CORS) are listed in
-[.env.example](.env.example).
+The live dashboard uses Node.js 18+, Mailpit, a dedicated [Supabase](https://supabase.com)
+sandbox on the Free plan, and an Adaption account with inference credits for
+`deepseek-v4-flash`. Mailpit handles all demo email on loopback. Gmail OAuth is optional
+for the separate Gmail integration.
 
-Start the API and the web app in two terminals:
+### Set up the synthetic ledger
+
+From the repo root, with the Python environment above active, copy the example
+and fill in these values **before applying the schema**:
 
 ```bash
+cp -n .env.example .env
+```
+
+| Variable | Where to get it |
+|---|---|
+| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | Project URL and server-side service role key from your Supabase sandbox |
+| `SUPABASE_DB_URL` | Postgres URI from the same sandbox, including its database password. Use the Session pooler URI if direct connection fails. |
+| `ADAPTION_API_KEY` | Adaption API key with inference credits |
+| `DASHBOARD_API_TOKEN` | Generate a separate local key with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `DEMO_CONTROLS=1` | Included in `.env.example`. This enables the local test controls. |
+
+Use a fresh sandbox. The reset command replaces its data:
+
+```bash
+python -m db.apply_schema
+python -m seed.seed --reset
+python -c 'from app import db; db.set_agent_control("demo_auto_reminders", {"on": True})'
+```
+
+The last command opts this sandbox into automatic, local-only reminder capture.
+For the optional owner-approval segment, set `DEMO_AUTO_ACCEPT_OVERDRAFT=1` in
+`.env` before starting the API and worker. Approved credit is then simulated
+and a fresh forecast is queued.
+
+### Start the local services
+
+Run each line in its own terminal from the repo root:
+
+```bash
+mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025
+.venv/bin/python -m scripts.watch_email_forecasts --inbox mailpit --interval 5
 .venv/bin/uvicorn dashboard_api.main:app --host 127.0.0.1 --port 8000 --env-file .env
 cd frontend && npm ci && npm run dev
 ```
 
-Open **http://127.0.0.1:5173/** and paste your `DASHBOARD_API_TOKEN`. Cash Overview shows
-the forecast and the next decision. Use Control Center to add a change and Mission Control
-to watch the investigation.
+### Watch a case
 
-## Run the demo
+1. Open **http://127.0.0.1:5173/workflow** and connect with the local dashboard key.
+   Select an open invoice in **Control Center**, choose **Dispute** and click
+   **Send test email**. The saved trace used NB-24224. Available invoices and
+   risk vary with the seed date.
+2. Open **Watch in Mission Control** from the new change. **Simulation** shows
+   a sample of the cash paths and **Fix lab** shows the tested plans. The worker
+   continues independently while these views are open.
+3. Open **Action outcomes** and **http://127.0.0.1:8025** to see any eligible,
+   automatically sent reminders. The worker records receipts when Mailpit
+   accepts the messages. Forecasts within the risk limit continue monitoring
+   and skip the analyst model call.
+4. For a separate owner decision, review the exact plan terms. Only approve an
+   overdraft in the synthetic sandbox. Cash Overview updates after the follow-up
+   forecast. A reminder on its own leaves the existing payment assumptions in place.
 
-1. **Reseed on the day you demo** (`python -m seed.seed --reset`). The forecast treats the latest
-   bank balance as "today" and ignores anything dated after it. This wipes the database, so
-   coordinate if it is shared.
-2. In Mission Control press **Run the demo**. Three problems arrive as emails and bills: FreshMart
-   pays late, the flexo press needs a $30,000 repair, and the CRA sends an $18,000 reassessment.
-3. Watch the agent: risk jumps above the 10% limit, it investigates, tests free fixes first, then
-   paid ones, and picks a plan. The guardrails split the plan into automatic steps and steps for the
-   owner.
-4. Open **Simulation** (the futures in 3D, before and after the plan), **Fix lab** (every plan it
-   tested) and **Audit** (replay any run step by step).
-5. Try the **kill switch** during a run: it stops mid-thought.
+For a self-cleaning simulation, use Mission Control's **Run the demo**, or run
+`python -m app.mission --scenario demo`. It injects a late payment, a press
+breakdown and a tax reassessment, then reports the plan and guardrail verdicts.
+Use the email-triggered workflow above to demonstrate actual Mailpit receipts.
 
-Each demo removes its injected problems when it ends, so the books go back to healthy. Other
-buttons: **Hard case** (problems too big to fix without the bank), **3 random problems**, **Daily
-check** (no injection) and **Inject new information** (choose the problems yourself).
-
-No browser? `python -m app.mission --scenario demo --pace 0.6` runs the same mission in the terminal.
-
-### Run an email-triggered demo
-
-Start Mailpit on HTTP port 8025 and SMTP port 1025, then run:
-
-```bash
-python -m scripts.watch_email_forecasts --inbox mailpit
-```
-
-1. In **Control Center**, select an invoice and send a test email.
-2. Open **Watch in Mission Control** on the change to follow classification, the forecast,
-   and the options the analyst tests. Completed runs can use the saved investigation trace.
-3. Return to **Action outcomes** to see captured emails or review an owner decision. A sent
-   reminder records the outreach. A payment reply or bank receipt can trigger another forecast.
-
-See [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md) for the demo-only automatic reminder setting and
-Gmail setup. The [upgrade guide](docs/analyst-handoff.md#follow-up-and-schedule-changes) covers
-bank CSV imports, follow-up and supplier schedule changes.
+See [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md) for the optional Gmail setup and the
+[handoff guide](docs/analyst-handoff.md#follow-up-and-schedule-changes) for bank
+CSV imports and supplier changes.
 
 ## Day-to-day commands
 
@@ -263,7 +289,8 @@ databases, the deterministic seed, and the rule that `gt_*` columns never reach 
 This is a hackathon prototype on synthetic data, not a production finance system.
 
 - One year of invented history and 9–21 paid invoices per customer, so the forecast has little to
-  learn from. Owner draws and overdraft interest are not modelled.
+  learn from. Overdraft cost estimates cover modeled draw interest. Facility fees and owner draws
+  are outside this demo.
 - The dashboard uses one shared token: no per-user accounts, no TLS. Keep it on localhost.
 - Gmail sending is a single-user prototype. Gmail accepting a message does not prove delivery, and a
   failure after sending starts needs manual reconciliation (see [OUTBOUND_EMAIL.md](OUTBOUND_EMAIL.md)).
@@ -271,6 +298,8 @@ This is a hackathon prototype on synthetic data, not a production finance system
   captured automatically in Mailpit. Simulated overdraft availability still requires owner approval.
 - Model rate limits can delay or interrupt an investigation. Mission Control can show verified
   results from tests that completed before the delay.
+- The standalone Mission Control runner polls the kill switch during a model request. The
+  email-triggered analyst may finish its current request before the worker checks again.
 
 ## Team
 
