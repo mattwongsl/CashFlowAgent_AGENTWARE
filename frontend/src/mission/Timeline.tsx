@@ -15,7 +15,7 @@ function phaseKey(step: string): string | null {
   if (step.startsWith('agent.') || step === 'mission.incomplete') return 'investigation';
   if (step === 'mission.plan' || step === 'mission.after') return 'decision';
   if (step === 'mission.action') return 'guardrails';
-  if (['mission.done', 'mission.killed', 'mission.failed'].includes(step)) return 'result';
+  if (['mission.done', 'mission.killed', 'mission.failed', 'mission.cleanup'].includes(step)) return 'result';
   return null;
 }
 
@@ -29,6 +29,8 @@ function Card({e}: {e: Ev}) {
   switch (e.step) {
     case 'mission.start': return wrap('', ic(Sparkles), 'Run started', `Business date ${d.business_date}${d.scenario ? ` · scenario “${d.scenario}”` : d.random_n ? ` · ${d.random_n} random problems` : ' · daily check'}`);
     case 'mission.warning': return wrap('amber', ic(AlertTriangle, 'var(--amber)'), 'Heads-up', d.reason);
+    case 'mission.cleanup': return wrap('lime', ic(CheckCircle2, 'var(--lime)'), 'Books restored',
+      `Removed this demo’s ${d.removed} injected problem${d.removed === 1 ? '' : 's'}: the shared books are back to normal for everyone.`);
     case 'mission.incident': return wrap('amber', ic(AlertTriangle, 'var(--amber)'), tidy(d.title),
       <span className="faint">Demo injection · arrives as ordinary data, the agent isn’t told</span>,
       <div className="stack" style={{marginTop: 8}}>{(d.arrives_as || []).map((a: any, i: number) =>

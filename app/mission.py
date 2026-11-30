@@ -246,6 +246,7 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
          "tokens_out": 0, "credits": 0.0}, "error": None}
     MISSIONS[mid] = m
     prev_run = audit.RUN_ID
+    injected = False                                         # set once this run has added demo problems
     audit.RUN_ID = mid
     t0 = time.monotonic()
 
@@ -282,6 +283,7 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
                 if cleared:
                     _event(m, "mission.warning", reason=f"Cleared {cleared} problem(s) injected by an earlier run, "
                                                         "so this run starts from the healthy books.")
+                injected = True                                  # before the call: a half-finished injection is cleaned too
                 incs = (I.inject(I.SCENARIOS[scenario], seed=seed) if scenario else I.inject_random(random_n, seed))
                 for inc in incs:
                     arrives = ([{"kind": "email", "from": e["from_address"], "subject": e["subject"]} for e in inc.emails]
@@ -479,10 +481,33 @@ def run_mission(*, scenario: str | None = None, random_n: int | None = None, see
         m["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         _event(m, "mission.failed", error=m["error"])
     finally:
+        if injected:
+            _clean_up(m)
         audit.RUN_ID = prev_run
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / f"{mid}.json").write_text(json.dumps(m, default=str))
     return m
+
+
+def _clean_up(m: dict) -> None:
+    """Remove this demo's injected problems so the shared books are healthy again for everyone.
+
+    Runs whatever the outcome (resolved, killed, failed). The mission record and the audit trail keep
+    the full story; only the fake emails, bills, orders and their derived signals are deleted.
+    """
+    from db.connection import get_connection
+    from db.reset import remove_incidents
+    try:
+        with get_connection() as conn:
+            n = remove_incidents(conn)
+        m["cleaned_up"] = n
+        audit.audit("mission.cleanup", mission_id=m["id"], removed=n,
+                    reason="Demo problems removed: the shared books are back to normal.")
+    except Exception as exc:                                 # never hide the run's own outcome
+        m["cleanup_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        audit.audit("mission.warning", mission_id=m["id"],
+                    reason=f"Could not remove this demo's problems ({m['cleanup_error']}). "
+                           "Run: python -m db.reset --agent-only --yes, or press Reset.")
 
 
 def start_mission(**kwargs) -> str:

@@ -79,7 +79,7 @@ export function parseJSON(s: unknown): any {
 
 /** What the run is doing right now, from its latest events. */
 export function phaseOf(events: Ev[], status?: string): {key: string; label: string} {
-  const last = [...events].reverse().find(e => !['llm.call', 'guardrail.decision'].includes(e.step));
+  const last = [...events].reverse().find(e => !['llm.call', 'guardrail.decision', 'mission.cleanup'].includes(e.step));
   const s = last?.step || '';
   if (status === 'killed' || s === 'mission.killed') return {key: 'killed', label: 'Stopped by kill switch'};
   if (s === 'mission.done') return last?.details.status === 'incomplete' || status === 'incomplete'
