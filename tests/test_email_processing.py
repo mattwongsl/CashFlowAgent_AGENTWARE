@@ -2,6 +2,7 @@
 import unittest
 from datetime import date
 from unittest.mock import patch
+from types import SimpleNamespace
 from app.email_pipeline.models import Extraction
 from app.email_pipeline.service import AccountingLookupError, error_category, process_batch
 
@@ -10,6 +11,24 @@ class ProcessingTests(unittest.TestCase):
     def setUp(self):
         self.email = {"message_id": "one", "from_address": "unknown@example.com", "subject": "invoice",
                       "body_text": "please pay invoice", "received_at": "2026-01-01T12:00:00+00:00"}
+
+    @patch('app.email_pipeline.service._killed', return_value=False)
+    @patch('app.email_pipeline.service.audit')
+    @patch('app.email_pipeline.service.filter_email', return_value=SimpleNamespace(passed_filter=False, reason='noise'))
+    @patch('app.email_pipeline.service.db')
+    def test_newest_first_prioritises_recent_seed_email_and_respects_selection(self, db, filter_email, audit, killed):
+        old = {**self.email, 'id': 1, 'message_id': 'old', 'source': 'seed', 'received_at': '2026-01-01T12:00:00+00:00'}
+        recent = {**self.email, 'id': 2, 'message_id': 'recent', 'source': 'seed', 'received_at': '2026-01-02T08:00:00-05:00'}
+        later_other = {**self.email, 'id': 3, 'message_id': 'other', 'source': 'mailpit', 'received_at': '2026-01-02T19:00:00+00:00'}
+        db.get_customers.return_value = []; db.get_all_purchase_order_numbers.return_value = []
+        db.get_unprocessed_emails.return_value = [old, recent, later_other]
+        db.claim_email.return_value = True; db.finish_email.return_value = True
+        counts = process_batch(object(), date(2026, 1, 2), limit=1, source='seed', only_ids=['old', 'recent'], newest_first=True)
+        self.assertEqual(counts['claimed'], 1)
+        self.assertEqual(db.claim_email.call_args.args[0], 'recent')
+        db.claim_email.reset_mock()
+        process_batch(object(), date(2026, 1, 2), limit=1, source='seed')
+        self.assertEqual(db.claim_email.call_args.args[0], 'old')
 
     @patch("app.email_pipeline.service.db")
     def test_extraction_failure_is_retryable(self, db):

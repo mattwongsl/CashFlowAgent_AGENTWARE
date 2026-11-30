@@ -64,7 +64,7 @@ def _extract_with_kill_switch(extractor, email, poll=0.25):
         pool.shutdown(wait=False, cancel_futures=True)
 
 
-def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None, only_ids=None):
+def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None, only_ids=None, *, newest_first=False):
     """Run at most limit eligible messages; errors are recorded without secrets.
 
     Every step is written to the audit trail; the kill switch is checked before each email and while
@@ -84,7 +84,18 @@ def process_batch(extractor, as_of, limit=5, max_attempts=3, source=None, only_i
             raise AccountingLookupError from exc
 
     wanted = set(only_ids) if only_ids is not None else None
-    for email in db.get_unprocessed_emails():
+    emails = db.get_unprocessed_emails()
+    if newest_first:
+        # Restrict before sorting so unrelated sources and messages are unaffected.
+        emails = [email for email in emails if (source is None or email.get('source') == source)
+                  and (wanted is None or email['message_id'] in wanted)]
+        def received_key(email):
+            received = datetime.fromisoformat(email['received_at'].replace('Z', '+00:00'))
+            if received.tzinfo is None:
+                raise ValueError('Email received_at must include a timezone')
+            return received.timestamp(), email.get('id') or 0
+        emails.sort(key=received_key, reverse=True)
+    for email in emails:
         if source is not None and email.get("source") != source:
             continue
         if wanted is not None and email["message_id"] not in wanted:     # e.g. just the emails that arrived in a run

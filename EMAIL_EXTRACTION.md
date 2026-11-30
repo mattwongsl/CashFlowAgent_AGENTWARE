@@ -17,6 +17,10 @@ processing the historical seed backlog. Held-back emails released by
 `scripts/drip_email.py` retain their original receipt date, so set `--since`
 early enough to include them. Leave the watcher running. It polls visible seed
 emails, runs extraction, and processes one queued forecast each cycle.
+Within the eligible date range, the seed watcher processes the newest
+unprocessed messages first, up to `--limit` per poll. A sustained stream of
+new messages can delay older backlog items. The date filter still applies;
+held-back messages retain their original receipt dates.
 
 The Gemini adapter proposes signals; deterministic code checks evidence and
 accounting records. The model never gets database access. Emails are sent to

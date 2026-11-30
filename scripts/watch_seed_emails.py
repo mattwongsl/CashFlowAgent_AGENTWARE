@@ -36,7 +36,8 @@ def main():
                 if received.tzinfo is not None and args.since <= received.astimezone(ZoneInfo('America/Toronto')).date() <= today:
                     ids.append(email['message_id'])
             stage = 'extracting emails'
-            extraction = process_batch(extractor, today, limit=args.limit, source='seed', only_ids=ids)
+            extraction = process_batch(extractor, today, limit=args.limit, source='seed', only_ids=ids,
+                                       newest_first=True)
             stage = 'running forecast'
             forecast = process_one()
             stage = 'executing approved plan emails'
