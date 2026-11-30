@@ -225,6 +225,60 @@ class CashRiskAnalystTest(unittest.TestCase):
         with httpx.Client(transport=httpx.MockTransport(handler)) as client:
             self.assertEqual(analyst.request_adaption(client, "test-key", analyst.DEFAULT_MODEL, []), {"output": []})
 
+    def test_adaption_preserves_inference_cooldown_from_the_body(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(429, headers={"x-ratelimit-remaining": "23"},
+                                  json={"message": "Inference rate limit reached for this user; retry after 60 seconds"})
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaises(analyst.AdaptionRateLimitError) as caught:
+                analyst.request_adaption(client, "test-key", analyst.DEFAULT_MODEL, [])
+        self.assertEqual(caught.exception.retry_after_seconds, 60)
+        self.assertEqual(len(requests), 1)
+
+    def test_model_context_summarizes_risky_days_and_keeps_tool_result_pairing(self):
+        days = [{"date": d(day), "p_shortfall": day / 10, "p50": 0, "expected_inflow": 0,
+                 "expected_outflow": 0, "event_items": ["detail"]} for day in range(1, 10)]
+        original = [
+            {"role": "user", "content": '{"forecast":{"risk_91d":0.95}}'},
+            {"type": "reasoning", "summary": [{"text": "internal work"}]},
+            {"type": "function_call", "call_id": "gap-1", "name": "inspect_gap", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "gap-1", "output": json.dumps({"days": days})},
+        ]
+        compact = analyst.compact_model_input(original)
+        self.assertEqual([item.get("type") for item in compact], [None, "function_call", "function_call_output"])
+        self.assertEqual(compact[1]["call_id"], compact[2]["call_id"])
+        summary = json.loads(compact[2]["output"])
+        self.assertEqual(summary["days_in_gap"], 9)
+        self.assertEqual([row["date"] for row in summary["highest_risk_days"]], [d(day) for day in range(9, 4, -1)])
+        self.assertNotIn("event_items", compact[2]["output"])
+        self.assertEqual(json.loads(original[3]["output"])["days"], days)
+
+    def test_older_model_results_keep_decision_metrics_and_conditional_outcomes(self):
+        planned = {"test_id": 12, "p_shortfall_91d_after": 0.08, "comparison_cost": 10,
+                   "expected_gap_before": 10000,
+                   "customer_outcomes": {"pays_by_deadline": {"p_shortfall_91d_after": 0.03,
+                                                            "expected_gap_before": 10000}}}
+        messages = [{"role": "user", "content": "{}"}]
+        for index in range(analyst.MODEL_RECENT_RESULTS + 1):
+            call_id = f"call-{index}"
+            messages.extend([
+                {"type": "function_call", "call_id": call_id, "name": "test_fixes", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": call_id, "output": json.dumps(planned)},
+            ])
+
+        compact = analyst.compact_model_input(messages)
+        older = json.loads(compact[2]["output"])
+        recent = json.loads(compact[-1]["output"])
+        self.assertEqual((older["test_id"], older["comparison_cost"], older["p_shortfall_91d_after"]), (12, 10, 0.08))
+        self.assertEqual(older["customer_outcomes"]["pays_by_deadline"], {"p_shortfall_91d_after": 0.03})
+        self.assertNotIn("expected_gap_before", older)
+        self.assertEqual(recent["expected_gap_before"], 10000)
+        self.assertEqual(json.loads(messages[2]["output"]), planned)
+
     def test_monitor_saves_forecast_once_and_skips_the_model(self):
         snapshot = make_snapshot(balance={"date": d(0), "balance": 1000000.0})
 
