@@ -23,7 +23,9 @@ def main():
         parser.error('interval must be at least 5 and limit must be positive')
     load_dotenv()
     extractor = GeminiExtractor()
+    print(f'Watching seed emails received since {args.since}; polling every {args.interval}s.', flush=True)
     while True:
+        stage = 'reading inbox'
         try:
             today = datetime.now(ZoneInfo('America/Toronto')).date()
             ids = []
@@ -33,11 +35,17 @@ def main():
                 received = datetime.fromisoformat(email['received_at'].replace('Z', '+00:00'))
                 if received.tzinfo is not None and args.since <= received.astimezone(ZoneInfo('America/Toronto')).date() <= today:
                     ids.append(email['message_id'])
-            process_batch(extractor, today, limit=args.limit, source='seed', only_ids=ids)
-            process_one()
-            process_approved()
-        except Exception:
-            print('Seed inbox poll failed; retrying later.', flush=True)
+            stage = 'extracting emails'
+            extraction = process_batch(extractor, today, limit=args.limit, source='seed', only_ids=ids)
+            stage = 'running forecast'
+            forecast = process_one()
+            stage = 'executing approved plan emails'
+            actions = process_approved()
+            if extraction or forecast != 'idle' or actions['sent'] or actions['blocked']:
+                print({'eligible': len(ids), 'extraction': extraction, 'forecast': forecast,
+                       'plan_emails': actions}, flush=True)
+        except Exception as exc:
+            print(f'Seed inbox poll failed while {stage} ({type(exc).__name__}); retrying later.', flush=True)
         time.sleep(args.interval)
 
 
