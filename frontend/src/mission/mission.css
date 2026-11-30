@@ -137,3 +137,30 @@
 .mc .cur-ring { width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 1px solid rgba(255,255,255,.7); }
 @media (pointer: coarse) { .mc .cur-dot, .mc .cur-ring { display: none; } }
 @media (prefers-reduced-motion: reduce) { .mc::after { animation: none; } }
+
+/* narrow windows (editor preview panes, laptops split-screen) */
+.mc .tab { white-space: nowrap; }
+.mc .brandmark > span:last-child { white-space: nowrap; }
+.mc .live { white-space: nowrap; }
+.mc .dock { max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none; }
+.mc .dock::-webkit-scrollbar { display: none; }
+@media (max-width: 1100px) {
+  .mc .topbar { gap: 14px; padding: 0 16px; }
+  .mc .brandmark .faint { display: none; }
+  .mc .live { display: none; }
+}
+@media (max-width: 900px) {
+  .mc .page { padding: 16px 16px 120px; }
+  .mc .tab { padding: 7px 10px; font-size: 12.5px; }
+  .mc .dock { left: 12px; right: 12px; transform: none; bottom: 12px; }
+  .mc .dock .btn { padding: 9px 11px; font-size: 12.5px; }
+  .mc .dock label { display: none; }
+  .mc .dock .sep { display: none; }
+  .mc h1 { font-size: 32px !important; line-height: 1.1; }
+}
+@media (max-width: 640px) {
+  .mc .brandmark > span:last-child { display: none; }
+  .mc .topbar .tabs { overflow-x: auto; scrollbar-width: none; }
+}
+.mc .kill { white-space: nowrap; flex-shrink: 0; }
+.mc .topbar .tabs { flex-shrink: 1; min-width: 0; }

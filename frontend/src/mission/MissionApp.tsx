@@ -16,24 +16,29 @@ const useM = () => useContext(C);
 /* ---------------------------------------------------------------- shell */
 function keyFromHash() {                                  // #key=... (never sent to the server) for kiosk/demo screens
   const m = window.location.hash.match(/key=([^&]+)/);
-  if (m) { sessionStorage.setItem(tokenKey, decodeURIComponent(m[1])); history.replaceState(null, '', window.location.pathname); }
+  if (m) { sessionStorage.setItem(tokenKey, cleanKey(decodeURIComponent(m[1]))); history.replaceState(null, '', window.location.pathname); }
   return getToken();
 }
 
+/** Accept the key however it was copied: `DASHBOARD_API_TOKEN=...`, quoted, or with stray spaces. */
+const cleanKey = (raw: string) => raw.trim().replace(/^DASHBOARD_API_TOKEN\s*=\s*/, '').replace(/^["']|["']$/g, '').trim();
+
 export default function MissionApp() {
   const [token, setToken] = useState(keyFromHash);
-  if (!token) return <div className="mc"><Connect onDone={setToken}/></div>;
-  return <Shell/>;
+  const [msg, setMsg] = useState('');
+  if (!token) return <div className="mc"><Connect msg={msg} onDone={t => { setMsg(''); setToken(t); }}/></div>;
+  return <Shell onBadKey={() => { sessionStorage.removeItem(tokenKey); setMsg('That key was rejected by the API. Copy the value after DASHBOARD_API_TOKEN= in .env.'); setToken(''); }}/>;
 }
 
-function Connect({onDone}: {onDone: (t: string) => void}) {
+function Connect({onDone, msg}: {onDone: (t: string) => void; msg?: string}) {
   const [v, setV] = useState('');
   return <div style={{display: 'grid', placeItems: 'center', minHeight: '100vh'}}>
     <motion.form initial={{opacity: 0, y: 20}} animate={{opacity: 1, y: 0}} className="pane glow" style={{width: 380, padding: 28}}
-      onSubmit={e => { e.preventDefault(); sessionStorage.setItem(tokenKey, v); onDone(v); }}>
+      onSubmit={e => { e.preventDefault(); const k = cleanKey(v); if (!k) return; sessionStorage.setItem(tokenKey, k); onDone(k); }}>
       <div className="eyebrow">Northbound · cash agent</div>
       <h2 style={{fontSize: 26, margin: '10px 0 6px'}}>Connect to Mission Control</h2>
       <p className="muted" style={{marginBottom: 18}}>Enter the local dashboard key (DASHBOARD_API_TOKEN). It stays in this browser tab.</p>
+      {msg && <p style={{color: 'var(--ember)', fontSize: 13, marginBottom: 12}}>{msg}</p>}
       <input type="password" value={v} onChange={e => setV(e.target.value)} placeholder="dashboard key"
         style={{width: '100%', padding: '12px 14px', border: '1px solid var(--line-2)', borderRadius: 12, background: 'rgba(0,0,0,.3)'}}/>
       <button className="btn primary" style={{marginTop: 14, width: '100%', justifyContent: 'center'}}>Connect</button>
@@ -41,8 +46,9 @@ function Connect({onDone}: {onDone: (t: string) => void}) {
   </div>;
 }
 
-function Shell() {
-  const {data: state} = usePoll<any>('state', 1500);
+function Shell({onBadKey}: {onBadKey: () => void}) {
+  const {data: state, error: stateErr} = usePoll<any>('state', 1500);
+  useEffect(() => { if (stateErr === 'Access key missing or invalid') onBadKey(); }, [stateErr]);
   const [runId, setRunId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -74,7 +80,7 @@ function Shell() {
           })}
         </div></LayoutGroup>
         <div className="spacer"/>
-        <div className="live"><span className={`dot ${state?.kill_switch?.on ? 'red' : ''}`}/>{state ? `books to ${shortDate(state.business_date)} · ${money(state.balance)}` : 'connecting…'}</div>
+        <div className="live"><span className={`dot ${state?.kill_switch?.on ? 'red' : ''}`}/>{state ? `books to ${shortDate(state.business_date)} · ${money(state.balance)}` : stateErr ? 'API not reachable on :8000' : 'connecting…'}</div>
         <KillSwitch on={!!state?.kill_switch?.on}/>
       </div>
       <AnimatePresence mode="wait">
@@ -119,7 +125,7 @@ function Dock() {
     <button className="btn" {...dis(!demo)} onClick={reset} title="Clear agent memory and injected problems"><RotateCcw size={14}/>Reset</button>
     {running && <span className="chip lime"><span className="dot"/>running</span>}
     {err && <span className="chip ember" onClick={() => setErr('')}>{err}</span>}
-    {!demo && <span className="chip faint">demo controls off (DEMO_CONTROLS=1)</span>}
+    {state && !demo && <span className="chip faint">demo controls off (DEMO_CONTROLS=1)</span>}
   </div>;
 }
 
@@ -232,8 +238,8 @@ function Simulation() {
       <div><span className="eyebrow">Monte Carlo · {f.n_sims.toLocaleString()} futures · 91 days</span>
         <h1 style={{fontSize: 44, marginTop: 6}}>Every way the next 13 weeks could go.</h1>
         <p className="muted" style={{maxWidth: 640, marginTop: 8}}>Each line is one simulated future of the bank balance: every unpaid invoice paid on a date drawn from that customer’s own payment history, every bill on its date. Red lines dip below zero. Drag to rotate.</p></div>
-      <div className="tabs">{(['before', 'after'] as const).map(v => <button key={v} className={`tab ${view === v ? 'on' : ''}`} aria-disabled={v === 'after' && !a ? 'true' : 'false'}
-        onClick={() => setView(v)}>{view === v && <motion.span layoutId="sv" className="pill"/>}{v === 'before' ? 'Before' : 'With the plan'}</button>)}</div>
+      <div className="tabs">{(['before', 'after'] as const).map(v => <button key={v} className={`tab ${(view === v && (v === 'before' || a)) || (v === 'before' && !a) ? 'on' : ''}`} aria-disabled={v === 'after' && !a ? 'true' : 'false'}
+        onClick={() => setView(v)}>{((view === v && (v === 'before' || a)) || (v === 'before' && !a)) && <motion.span layoutId="sv" className="pill"/>}{v === 'before' ? 'Before' : 'With the plan'}</button>)}</div>
     </div>
     <div className="pane glow" style={{padding: 0}}>
       <FutureCloud f={f} after={view === 'after' ? a : undefined} height={460}/>
