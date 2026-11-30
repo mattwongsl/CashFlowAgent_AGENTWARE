@@ -35,6 +35,10 @@ def forecasts(day):
 
 def analyst_case(day):
     report = db.get_latest_cash_risk_case(day)
+    return {'as_of': day.isoformat(), **_analyst_state(report)}
+
+
+def _analyst_state(report):
     state = None
     if report:
         plan_id = (report.get('recommendation') or {}).get('plan_id')
@@ -50,7 +54,12 @@ def analyst_case(day):
                 'actions': [{'id': item['id'], 'status': item['status'], 'type': item['type'],
                              'target_id': item['target_id']} for item in plan['actions']],
             }
-    return {'as_of': day.isoformat(), 'report': report, 'plan_state': state}
+    return {'report': report, 'plan_state': state}
+
+
+def analyst_history(day):
+    return {'items': [{'id': row['id'], 'recorded_at': row['recorded_at'], 'as_of': day.isoformat(),
+                       **_analyst_state(row['report'])} for row in db.get_recent_cash_risk_cases(day)]}
 
 
 def actions(day):

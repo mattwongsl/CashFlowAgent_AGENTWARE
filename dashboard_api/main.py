@@ -101,6 +101,10 @@ def dashboard(as_of: date = Depends(day)):
 def analyst(as_of: date = Depends(day)):
     return safe(repo.analyst_case, as_of)
 
+@app.get('/api/analyst-history', dependencies=[Depends(auth)])
+def analyst_history(as_of: date = Depends(day)):
+    return safe(repo.analyst_history, as_of)
+
 @app.get('/api/forecast-activity', dependencies=[Depends(auth)])
 def forecast_activity():
     return safe(repo.forecast_activity)

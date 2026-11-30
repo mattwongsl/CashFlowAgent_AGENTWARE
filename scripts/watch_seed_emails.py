@@ -12,6 +12,37 @@ from app.email_pipeline.extractor import DeepSeekExtractor
 from app.email_pipeline.service import process_batch
 
 
+def poll_once(extractor, since, limit, *, today=None):
+    """Run independent stages so a forecast error cannot block approved emails."""
+    today = today or datetime.now(ZoneInfo('America/Toronto')).date()
+    try:
+        new_ids = db.get_new_seed_email_ids()
+        ids = []
+        for email in db.get_unprocessed_emails():
+            if email.get('source') != 'seed' or email['message_id'] not in new_ids:
+                continue
+            received = datetime.fromisoformat(email['received_at'].replace('Z', '+00:00'))
+            if received.tzinfo is not None and since <= received.astimezone(ZoneInfo('America/Toronto')).date() <= today:
+                ids.append(email['message_id'])
+        extraction = process_batch(extractor, today, limit=limit, source='seed', only_ids=ids, newest_first=True)
+        if extraction:
+            print({'eligible': len(ids), 'extraction': extraction}, flush=True)
+    except Exception as exc:
+        print(f'Seed inbox poll failed while extracting emails ({type(exc).__name__}); retrying later.', flush=True)
+    try:
+        forecast = process_one()
+        if forecast != 'idle':
+            print({'forecast': forecast}, flush=True)
+    except Exception as exc:
+        print(f'Seed inbox poll failed while running forecast ({type(exc).__name__}); check forecast activity for retries.', flush=True)
+    try:
+        actions = process_approved()
+        if actions['sent'] or actions['blocked']:
+            print({'plan_emails': actions}, flush=True)
+    except Exception as exc:
+        print(f'Seed inbox poll failed while executing approved plan emails ({type(exc).__name__}); retrying later.', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--since', type=date.fromisoformat, required=True,
@@ -25,29 +56,7 @@ def main():
     extractor = DeepSeekExtractor()
     print(f'Watching seed emails received since {args.since}; polling every {args.interval}s.', flush=True)
     while True:
-        stage = 'reading inbox'
-        try:
-            today = datetime.now(ZoneInfo('America/Toronto')).date()
-            ids = []
-            new_ids = db.get_new_seed_email_ids()
-            for email in db.get_unprocessed_emails():
-                if email.get('source') != 'seed' or email['message_id'] not in new_ids:
-                    continue
-                received = datetime.fromisoformat(email['received_at'].replace('Z', '+00:00'))
-                if received.tzinfo is not None and args.since <= received.astimezone(ZoneInfo('America/Toronto')).date() <= today:
-                    ids.append(email['message_id'])
-            stage = 'extracting emails'
-            extraction = process_batch(extractor, today, limit=args.limit, source='seed', only_ids=ids,
-                                       newest_first=True)
-            stage = 'running forecast'
-            forecast = process_one()
-            stage = 'executing approved plan emails'
-            actions = process_approved()
-            if extraction or forecast != 'idle' or actions['sent'] or actions['blocked']:
-                print({'eligible': len(ids), 'extraction': extraction, 'forecast': forecast,
-                       'plan_emails': actions}, flush=True)
-        except Exception as exc:
-            print(f'Seed inbox poll failed while {stage} ({type(exc).__name__}); retrying later.', flush=True)
+        poll_once(extractor, args.since, args.limit)
         time.sleep(args.interval)
 
 

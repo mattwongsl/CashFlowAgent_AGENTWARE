@@ -3,7 +3,7 @@ import {Link,NavLink,Route,Routes} from 'react-router-dom';
 import {Area,AreaChart,CartesianGrid,ReferenceLine,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
 import {get,post} from './services/api';
 import {AnalystCase} from './AnalystCase';
-import type {AnalystCaseResult,Dashboard,Page,Row} from './types/api';
+import type {AnalystCaseResult,AnalystHistory,Dashboard,Page,Row} from './types/api';
 
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Toronto',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const money=(v:unknown)=>typeof v==='number'?new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD',maximumFractionDigits:0}).format(v):'—';
@@ -17,13 +17,23 @@ function Records({date,token,kind}:{date:string,token:string,kind:string}){const
 function AgentActions({date, token}: {date: string; token: string}) {
   const {data, error} = useData<AnalystCaseResult>('analyst', token, {as_of: date});
   const activity = useData<{items:Row[]}>('forecast-activity', token, {});
+  const history = useData<AnalystHistory>('analyst-history', token, {as_of: date});
+  const older = (history.data?.items || []).filter((item, index) => data?.report?.case_key
+    ? item.report?.case_key !== data.report.case_key : index > 0);
   return <>
     <section className="panel"><h2>Forecast activity</h2>
       <p className="muted">Forecasts run for queued emails and seed changes. The worker periodically checks for new work.</p>
+      <p className="muted">Pending or processing means work is still underway; failed means the investigation did not finish. A completed forecast may find no action is needed, or may need your approval below.</p>
       {activity.error && <p role="alert">Forecast activity: {activity.error}</p>}
       {activity.data && <Table rows={activity.data.items} fields={['source','trigger','business_date','status','attempts','created_at','last_error']}/>}
     </section>
     {data ? <AnalystCase data={data} token={token}/> : <State error={error}/>}
+    {history.error && <p role="alert">Earlier investigations: {history.error}</p>}
+    {older.length > 0 && <section className="panel"><h2>Earlier investigations</h2>
+      <p className="muted">These results reflect earlier data. Review and approve the latest bundle above instead.</p>
+      {older.map(item => <details key={item.id}><summary>Recorded {new Date(item.recorded_at).toLocaleString()} · {item.report?.recommendation?.status || item.report?.investigation_status || item.report?.status}</summary>
+        <AnalystCase data={item}/></details>)}
+    </section>}
     <Records date={date} token={token} kind="actions"/>
   </>;
 }

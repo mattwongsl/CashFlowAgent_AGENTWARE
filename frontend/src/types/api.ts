@@ -11,6 +11,7 @@ export interface AnalystAction extends Row {
   verification_needed?: string;
 }
 export interface AnalystReport {
+  case_key?: string;
   status: string;
   model: string;
   investigation_status?: string;
@@ -40,3 +41,4 @@ export interface AnalystCaseResult {
                terms?: Row[]; requires_client_approval?: boolean;
                actions: {id: number; status: string; type: string; target_id: number | null}[]} | null;
 }
+export interface AnalystHistory {items: (AnalystCaseResult & {id: number; recorded_at: string})[]}

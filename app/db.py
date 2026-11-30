@@ -676,6 +676,12 @@ def get_latest_cash_risk_case(as_of: date) -> Row | None:
     return rows[0]["details"] if rows else None
 
 
+def get_recent_cash_risk_cases(as_of: date, limit: int = 10) -> list[Row]:
+    rows = (client().table('event_log').select('id,ts,details').eq('step', 'cash_risk_analyst')
+            .eq('details->baseline->>as_of', as_of.isoformat()).order('id', desc=True).limit(limit).execute().data or [])
+    return [{'id': row['id'], 'recorded_at': row['ts'], 'report': row['details']} for row in rows]
+
+
 def save_cash_risk_case(report: Row) -> Row:
     """Atomically save one forecast, trace and optional recommendation bundle."""
     return client().rpc("save_cash_risk_case", {"p_report": report}).execute().data

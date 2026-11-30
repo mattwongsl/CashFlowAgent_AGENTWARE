@@ -5,6 +5,20 @@ from dashboard_api import repository
 
 class RepositoryTests(unittest.TestCase):
     @patch('dashboard_api.repository.db')
+    def test_history_includes_each_run_and_its_plan(self, db):
+        day = date(2026, 1, 2)
+        db.get_recent_cash_risk_cases.return_value = [
+            {'id': 2, 'recorded_at': '2026-01-02T12:00:00Z', 'report': {'status': 'monitor'}},
+            {'id': 1, 'recorded_at': '2026-01-02T11:00:00Z', 'report': {'recommendation': {'plan_id': 'p'}, 'action_ids': [5]}},
+        ]
+        db.get_action_plan.return_value = {'terms': [{'type': 'reminder'}], 'requires_client_approval': True,
+                                           'action_plan_decisions': [], 'actions': [{'id': 5, 'status': 'awaiting_approval', 'type': 'reminder', 'target_id': 3}]}
+        rows = repository.analyst_history(day)['items']
+        self.assertEqual([row['id'] for row in rows], [2, 1])
+        self.assertIsNone(rows[0]['plan_state'])
+        self.assertEqual(rows[1]['plan_state']['actions'][0]['status'], 'awaiting_approval')
+
+    @patch('dashboard_api.repository.db')
     def test_forecast_activity_combines_queues_and_extraction(self, db):
         from unittest.mock import MagicMock
         rows = {

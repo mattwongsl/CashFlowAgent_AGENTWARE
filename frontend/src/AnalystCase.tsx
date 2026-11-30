@@ -134,11 +134,15 @@ export function AnalystCase({data, token}: {data: AnalystCaseResult; token?: str
               <p className="analyst-draft">{action.draft_text}</p>
             </details>}
           </div>
-          {current?.actions.find(item => item.type === action.type && item.target_id === action.target_id)?.status === 'done' && <span>Completed</span>}
+          {current?.actions.find(item => item.type === action.type && item.target_id === action.target_id) && <span>
+            {label(current.actions.find(item => item.type === action.type && item.target_id === action.target_id)!.status)}
+          </span>}
         </li>)}
       </ul>}
     </div>}
     {report.summary && <p>{report.summary}</p>}
+    {!plan && !report.summary && <p className="muted">{report.status === 'monitor' ? 'Risk is below the action threshold, so no solution bundle was created.' : 'This run has not produced a solution bundle.'}</p>}
+    {!!plan?.actions.length && current?.decision === 'approved' && <p className="muted">The watcher can send approved invoice reminders and discount offers through Gmail when their checks pass. Other action types are not automatically executed by this email worker. See Outbound emails for results.</p>}
     {plan?.longer_term_drivers && <details className="analyst-section">
       <summary>Longer-term cash drivers</summary>
       <ul>
