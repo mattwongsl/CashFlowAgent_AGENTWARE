@@ -20,8 +20,8 @@ Commands use bash or zsh on macOS, Linux or WSL. Run each setup command from the
 ### 1. Clone and install
 
 ```bash
-git clone https://github.com/mattwongsl/CashFlowAgent_AGENTWARE.git
-cd CashFlowAgent_AGENTWARE
+git clone https://github.com/mattwongsl/HeadroomAI_Agentware.git
+cd HeadroomAI_Agentware
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
